@@ -1,0 +1,112 @@
+# Code-to-Print · Antigravity Skill
+
+> **全模态输入（手绘图 / 2D 概念图 / 四视图 / 现成 3D / 纯文字描述）→ 高成功率 3D 打印模型包（`.3mf`/`.stl` + 拓竹 A1 精准切片支撑配置）+ 横竖双画幅（`16:9` + `9:16`）纯模型展台展示视频**
+
+[![Antigravity Skill](https://img.shields.io/badge/Antigravity-Global%20Skill-blue)](./SKILL.md)
+[![Bambu Lab A1](https://img.shields.io/badge/FDM-Bambu%20Lab%20A1-00ae42)](./references/slicer_profiles_bambu.md)
+[![Dual Aspect Video](https://img.shields.io/badge/Showcase-16%3A9%20%2B%209%3A16-e82a34)](./references/showcase_video_spec.md)
+
+---
+
+## 核心特性 / Highlights
+
+- **全模态智能路由（Input Router）**：自动识别纸面手绘草图、2D 彩图/概念图、四视图设定稿、现成 `.glb/.stl/.obj` 或纯文字描述，精准切入对应阶段，不浪费算力与时间。
+- **物理打印踩坑沉淀的 3 道硬门禁（QA Gates）**：
+  - **Gate-1（`anatomy-qa` 解剖显微镜）**：在进入 3D 重建前自动生成 `2.5×` 头雕 / 左手 / 右手 / 双脚特写质检表，根治 AI 常见“五根等长手指 / 缺对生大拇指 / 左右侧视朝向反”问题；
+  - **Gate-2（DFM 体检 + 定制脚槽底座）**：自动 Y-up → Z-up 翻正、双脚落差检测、水密流形修复、`manifold3d` 精确 `+0.25 mm` 公差布尔脚槽底座、6 视图 + 悬垂热力图质检表；
+  - **Gate-3（视频关键帧视觉 QA）**：全量渲染前自动输出 `16:9` + `9:16` 关键帧预览图，确认构图、裁切、安全区与光影后再跑电影母版。
+- **异机切片精准交付（Bambu Lab A1 实战预设）**：附带可直接导入 Bambu Studio / OrcaSlicer 的 `0.4 mm` 与 `0.2 mm` 精细手办树状支撑工艺预设（`tree_slim` + `30°` + `Top Z 0.16mm` + 悬垂降速 `20/10 mm/s` + 最小层时间 `≥8s`）。
+- **纯模型双画幅展示视频（Pure Model Showcase）**：不堆砌流程 PPT，专注雕塑本体——平滑法线屏幕空间曲率刻线增强 + 硬边倒角底座 + 自适应包围盒运镜，一次输出 `1920×1080 (16:9)` 与 `1080×1920 (9:16)` 1080p30 `-14 LUFS` 成片。
+
+---
+
+## 目录结构 / Repository Layout
+
+```text
+code-to-print/
+├── SKILL.md                                    # 主工作流编排（Antigravity 自动发现入口）
+├── pyproject.toml                              # Python 3.11 几何与图像处理依赖（uv 管理）
+├── package.json                                # Three.js 本地渲染依赖（零外部硬编码）
+├── references/
+│   ├── prompts_library.md                      # 雕塑灰模 / 四视图 / 局部修手 工业提示词库
+│   ├── engine_routing.md                       # 外部 Chrome MCP (ChatGPT + 混元3D V3.6) 路由手册
+│   ├── slicer_profiles_bambu.md                # Bambu Lab A1 细手指防瑕疵切片与支撑涂画实战指南
+│   ├── qa_checklists.md                        # Gate-1 / Gate-2 / Gate-3 硬质检清单
+│   └── showcase_video_spec.md                  # 16:9 + 9:16 纯模型展示片分镜与母带标准
+├── templates/
+│   ├── print_spec.schema.json                  # 项目规格 Schema
+│   ├── bambu_a1_figurine_04mm_process.json     # Bambu Studio 可导入预设（0.4mm 喷嘴）
+│   └── bambu_a1_figurine_02mm_process.json     # Bambu Studio 可导入预设（0.2mm 喷嘴）
+└── scripts/
+    ├── prep_and_split.py                       # 手绘去噪 clean / 连通域四视图 split / 2.5× 解剖质检 anatomy-qa
+    ├── master_for_print.py                     # 翻正/修模/布尔底座/DFM报告/质检表/视频GLB导出
+    ├── synth_showcase_audio.mjs                # 48kHz 立体声极简展馆氛围配乐 + 帧同步时间轴
+    └── render_model_showcase.mjs               # Three.js WebGL2 + Headless Chrome Metal GPU 双画幅渲染器
+```
+
+---
+
+## 安装与环境初始化 / Installation
+
+```bash
+# 1. 克隆到 Antigravity 全局 Skills 目录
+git clone https://github.com/latent-cartographer/code-to-print.git \
+  ~/.gemini/config/skills/code-to-print
+
+# 2. 初始化独立 Python 与 Node 依赖（仅需执行一次）
+cd ~/.gemini/config/skills/code-to-print
+uv sync --python 3.11
+npm install --omit=dev
+```
+
+### 环境要求 / Prerequisites
+- macOS（推荐 Apple Silicon，利用 Chrome Metal GPU 实现 ~50+ fps 500k 高模离线渲染）
+- `uv` + Python 3.11+
+- `node` 20+
+- `ffmpeg` / `ffprobe`
+- Google Chrome（用于无头 Metal WebGL2 渲染及可选外部 Chrome DevTools MCP 联动）
+
+---
+
+## 独立脚本速查 / CLI Quickstart
+
+```bash
+SKILL=~/.gemini/config/skills/code-to-print
+
+# 1. 手绘草图去纸噪归一化
+uv run --project "$SKILL" python "$SKILL/scripts/prep_and_split.py" clean \
+  inputs/sketch_raw.jpg -o inputs/sketch_clean_1024.png
+
+# 2. 四视图连通域切分 + 统一基线
+uv run --project "$SKILL" python "$SKILL/scripts/prep_and_split.py" split \
+  turnaround/sheet.png -o turnaround/
+
+# 3. Gate-1：2.5× 局部解剖显微镜（查大拇指/手指/面部/双脚）
+uv run --project "$SKILL" python "$SKILL/scripts/prep_and_split.py" anatomy-qa \
+  turnaround/00_clay_hero.png -o turnaround/anatomy_qa_grid.png
+
+# 4. Gate-2：3D 几何精修 + 定制脚槽底座 + DFM 体检 + 自动打包切片预设 + 视频用 GLB
+uv run --project "$SKILL" python "$SKILL/scripts/master_for_print.py" \
+  raw_3d/model_raw.glb --out-dir outputs/ --height 180 --name "Belial"
+
+# 5. Gate-3：生成配乐 + 双画幅纯模型展示片预览与成片
+node "$SKILL/scripts/synth_showcase_audio.mjs" --out video/audio/ --duration 18
+node "$SKILL/scripts/render_model_showcase.mjs" \
+  --figure outputs/video_figure.glb --base outputs/video_base.glb \
+  --meta-json outputs/video_meta.json \
+  --title "ULTRAMAN BELIAL" \
+  --audio video/audio/soundtrack.wav --out-dir video/out/ \
+  --aspect both --preview
+node "$SKILL/scripts/render_model_showcase.mjs" \
+  --figure outputs/video_figure.glb --base outputs/video_base.glb \
+  --meta-json outputs/video_meta.json \
+  --title "ULTRAMAN BELIAL" \
+  --audio video/audio/soundtrack.wav --out-dir video/out/ \
+  --aspect both --full
+```
+
+---
+
+## License
+
+Personal & non-commercial research/maker workflow. Please respect third-party IP when creating fan-art figures.

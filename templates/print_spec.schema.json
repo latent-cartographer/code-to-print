@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Code-to-Print Project Specification",
+  "description": "Engineering specification for converting 2D/text/3D input into a Bambu Lab FDM printable package and dual-aspect pure model showcase video.",
+  "type": "object",
+  "properties": {
+    "project_name": { "type": "string", "default": "Untitled Figurine" },
+    "input_mode": {
+      "type": "string",
+      "enum": ["hand_sketch", "concept_2d", "turnaround_4view", "mesh_3d", "text_only"],
+      "default": "hand_sketch"
+    },
+    "finish_mode": {
+      "type": "string",
+      "enum": ["monochrome_hand_paint", "multicolor_ams", "raw_display"],
+      "default": "monochrome_hand_paint"
+    },
+    "printer": {
+      "type": "object",
+      "properties": {
+        "model": { "type": "string", "default": "Bambu Lab A1" },
+        "nozzle_mm": { "type": "number", "enum": [0.2, 0.4, 0.6], "default": 0.4 },
+        "build_volume_mm": {
+          "type": "array",
+          "items": { "type": "number" },
+          "minItems": 3,
+          "maxItems": 3,
+          "default": [256, 256, 256]
+        }
+      }
+    },
+    "geometry": {
+      "type": "object",
+      "properties": {
+        "target_height_mm": { "type": "number", "default": 180.0 },
+        "min_wall_warning_mm": { "type": "number", "default": 1.0 },
+        "voxel_remesh_pitch_mm": { "type": "number", "default": 0.50 },
+        "thin_feature_reinforce_mm": { "type": "number", "default": 0.35 },
+        "taubin_smooth_iterations": { "type": "integer", "default": 5 },
+        "overhang_warn_deg": { "type": "number", "default": 45.0 },
+        "overhang_critical_deg": { "type": "number", "default": 60.0 },
+        "pla_density_g_per_cm3": { "type": "number", "default": 1.24 },
+        "estimated_effective_fill_ratio": { "type": "number", "default": 0.32 }
+      }
+    },
+    "display_base": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean", "default": true },
+        "style": { "type": "string", "enum": ["octagonal_chamfer", "circular_plinth", "none"], "default": "octagonal_chamfer" },
+        "height_mm": { "type": "number", "default": 14.0 },
+        "margin_xy_mm": { "type": "number", "default": 16.0 },
+        "chamfer_mm": { "type": "number", "default": 3.5 },
+        "inner_recess_mm": { "type": "number", "default": 1.2 },
+        "foot_socket_depth_mm": { "type": "number", "default": 2.2 },
+        "foot_socket_clearance_xy_mm": { "type": "number", "default": 0.25 }
+      }
+    },
+    "showcase_video": {
+      "type": "object",
+      "properties": {
+        "aspects": {
+          "type": "array",
+          "items": { "type": "string", "enum": ["16x9", "9x16"] },
+          "default": ["16x9", "9x16"]
+        },
+        "duration_sec": { "type": "number", "default": 18.0 },
+        "fps": { "type": "integer", "default": 30 },
+        "title": { "type": "string", "default": "SCULPTURE STUDY" },
+        "subtitle": { "type": "string", "default": "MATTE PLA STUDIO PREVIEW" }
+      }
+    }
+  }
+}

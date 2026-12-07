@@ -1,0 +1,10 @@
+{
+  "name": "code-to-print-showcase",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Self-contained Three.js WebGL2 + Headless Chrome Metal GPU dual-aspect (16:9 & 9:16) 3D model showcase renderer",
+  "dependencies": {
+    "three": "^0.174.0"
+  }
+}
