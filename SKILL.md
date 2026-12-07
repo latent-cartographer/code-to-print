@@ -51,6 +51,7 @@ description: >-
    用 `read_file` 目视验收纯白背景与细线条完整性。
 2. 按 [prompts_library.md](./references/prompts_library.md) 生成**纯浅灰哑光 ZBrush GK 雕塑主视图**（严格走外部 `chrome-devtools` MCP → ChatGPT，禁止擅切内置 `browser`；并遵循 [engine_routing.md](./references/engine_routing.md) 中的**低轮次批处理 `evaluate_script` 提速规范**，减少全量 `take_snapshot`）。
    - **强制解剖规范**：人物/生物类必须显式约束手部为 **4 根长指 + 1 根位置更低、明显更短、向内对生的大拇指**，严禁 5 根等长平行指；所有细爪/细刃必须有实体厚度。
+   - **非阻塞效果图播报**：主视图生成并通过初步解剖自检后，**立即在进度播报中贴出 `turnaround/00_clay_hero.png` 路径/效果图供用户顺手审阅，同时后台不暂停、直接继续推进 Stage 2 与 Stage 3**（若用户中途叫停返工再切换修订，避免无谓等待）。
 
 ### Stage 2 · 正交四视图切分 + 硬门禁 Gate-1（解剖视觉审计）
 1. 基于主视图生成横向 16:9 正交四视图（正 / 侧 / 背 / 侧，统一站姿、无文字无阴影、脚底同基准线）。

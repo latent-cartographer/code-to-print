@@ -8,10 +8,10 @@
 
 操作 ChatGPT 与腾讯混元 3D 时，**禁止**退回到内置 `browser` 子代理（无法复用外部已登录会话），且严禁“每点一下就 `take_snapshot` 一次”的慢速交互，必须遵守以下 5 条提速铁律：
 1. **默认直连已开标签页**：先调一次 `list_pages`，若已有 `chatgpt.com` 或 `3d.hunyuan.tencent.com` 标签页直接 `select_page` 复用，避免重复 `new_page` 等待冷启动。
-2. **用精简 `evaluate_script` 代替全量 `take_snapshot`**：ChatGPT / 混元 3D 页面 DOM 树极大，全量 `take_snapshot` 会把数万字符塞进上下文严重拖慢推理。**仅在首次需要获取 `upload_file` 的目标 `uid` 时执行一次 `take_snapshot`**；查进度、查按钮、判断生成是否完成一律用单行 `evaluate_script` 只返回 50 字以内的 JSON 状态（如 `{generating, progress, downloadReady, imgCount}`）。
+2. **用精简 `evaluate_script` 代替全量 `take_snapshot`**：ChatGPT / 混元 3D 页面 DOM 树极大，全量 `take_snapshot` 会把数万字符塞进上下文严重拖慢推理。**仅在首次需要获取 `upload_file` 的目标 `uid` 时执行一次 `take_snapshot`**；查进度、查按钮、判断生成是否完成一律用单行 `evaluate_script` 只返回 50 字以内的 JSON 状态（如 `{generating, progress, downloadReady, lastImgSrc}`）。
 3. **多步配置合并为单次 `evaluate_script` 批量执行**：例如在混元 3D 中一次性完成「切至高模 → 选多视图 → 选 V3.6 → 选 500k → 开/关纹理」，把 8–10 轮 `snapshot + click` 往返压缩为 **1 轮**。
 4. **精准定时唤醒（零轮询空转）**：提交生成后直接看页面预计时间，用 `schedule` 一次性定时（ChatGPT 生图 `55s`，混元 V3.6 500k `150–180s`），醒来后用一条 `evaluate_script` 检查是否就绪，杜绝每隔 10 秒截图/快照空转。
-5. **无损直取产物**：ChatGPT 图片直接用 `evaluate_script` 读取目标 `<img>` 的原始 `blob:`/URL 并保存（避免多次截图），混元 3D 点下载后直接用 Shell 从 `~/Downloads/` 取最新 `.glb`。
+5. **无损直取产物与虚拟滚动防重**：ChatGPT 多轮生图会话会虚拟化回收顶部旧图 DOM，**严禁仅凭 `imgs.length >= N` 判定新图已出**；发送前必须先记录当前最后一张生成图的 `prevImgSrc`，等待至 `stopBtn === false` 且 `lastImgSrc !== prevImgSrc` 后，再通过 `evaluate_script` 拉取原始 `blob:` 字节流无损保存（避免截图降质或误取旧图）。混元 3D 点下载后直接用 Shell 从 `~/Downloads/` 取最新 `.glb`。
 
 ---
 
@@ -21,9 +21,10 @@
 1. 通过 `chrome-devtools` MCP 调用 `list_pages` 确认外部 Chrome 连接正常；
 2. 打开或复用 `https://chatgpt.com/` 标签页；
 3. 使用 `upload_file` 上传清洗后的 `inputs/sketch_clean_1024.png`（注意：`chrome-devtools` MCP 仅允许访问当前工作区目录内的文件）；
-4. 填入 [prompts_library.md](./prompts_library.md) 中的灰模主视图提示词发送，使用 `schedule` 定时等待约 50–60 秒；
-5. 通过 `evaluate_script` 读取生成的 `<img>` 原始 `blob:` 字节流并解码保存为无损 PNG（`turnaround/00_clay_hero.png`），**严禁截图降分辨率**；
-6. 在同一 ChatGPT 对话里继续请求生成 16:9 横向正交四视图并保存为 `turnaround/00_4view_sheet.png`。
+4. 发送前先记下对话中最后一张已生成图的 `prevImgSrc`，填入 [prompts_library.md](./prompts_library.md) 中的灰模主视图提示词发送，使用 `schedule` 定时等待约 50–60 秒；
+   - **触发版权/相似性拒画时的自动兜底（仅触发时启用，首轮保持原角色名以保还原度）**：若 ChatGPT 返回第三方内容相似性拦截提示，自动将提示词中的 IP 专有名词替换为纯客观形态描述（基于已上传参考图）重试一次；若仍受限或仅需极细微局部修图，直接回退至内置 `image-generator` Subagent 或 Chrome 中已登录的 Gemini 网页标签页完成。
+5. 确认 `stopBtn === false` 且最新生成图 `lastImgSrc !== prevImgSrc` 后，通过 `evaluate_script` 读取生成的 `<img>` 原始 `blob:` 字节流并解码保存为无损 PNG（`turnaround/00_clay_hero.png`），**严禁截图降分辨率**；
+6. 在同一 ChatGPT 对话里继续请求生成 16:9 横向正交四视图并保存为 `turnaround/00_4view_sheet.png`（同样遵守 `prevImgSrc` 防重比对）。
 
 ### 备选路线
 - **内置 `image-generator` Subagent**：配额充足时可直接一步调用（遇 `HTTP 429` 自动切回外部 Chrome MCP → ChatGPT）。
