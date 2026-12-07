@@ -22,7 +22,10 @@ CRITICAL REQUIREMENTS:
 4. FDM-PRINTABLE SOLIDITY (0.4mm NOZZLE READY):
    - Give protruding tips (claws, fins, horns, thin blades, antennae) sturdy beveled solid thickness (tapering to at least ~1.2–1.5mm at the tip, NEVER razor-thin fragile needles).
    - Keep overhangs clean and avoid floating/disconnected micro-ornaments.
-5. CLEAN STUDIO RENDER FOR 3D RECONSTRUCTION:
+5. LIVE-ACTION / COSPLAY PHOTO DE-FABRICATION (APPLY IF INPUT IS A REAL PHOTO / TOKUSATSU SUIT):
+   - Eliminate human-actor rubber/fabric suit artifacts: remove cloth wrinkles, bulky overhanging trouser cuffs, separate rubber boot collars, and thick glove-cuff gaps.
+   - Sculpt authentic official Japanese GK / Bandai statue proportions with seamless calf-to-boot transitions (zero ankle cut-line or loose cuff) while preserving the character's canonical minimalist boot silhouette (smooth upper + thin crisp low-profile flat outsole and subtle heel contour — NEVER invent modern sneaker paneling or unfaithful armor ridges on smooth classic boots).
+6. CLEAN STUDIO RENDER FOR 3D RECONSTRUCTION:
    - Full body centered from highest crest/fin to foot soles with generous breathing margin on all sides.
    - Pure solid flat white background (#FFFFFF), soft neutral clay studio lighting with crisp ambient occlusion, NO floor cast shadow, NO text, NO watermark.
 ```

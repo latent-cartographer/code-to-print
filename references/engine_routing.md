@@ -26,7 +26,8 @@
 5. 确认 `stopBtn === false` 且最新生成图 `lastImgSrc !== prevImgSrc` 后，通过 `evaluate_script` 读取生成的 `<img>` 原始 `blob:` 字节流并解码保存为无损 PNG（`turnaround/00_clay_hero.png`），**严禁截图降分辨率**；
 6. 在同一 ChatGPT 对话里继续请求生成 16:9 横向正交四视图并保存为 `turnaround/00_4view_sheet.png`（同样遵守 `prevImgSrc` 防重比对）。
 
-### 备选路线
+### 备选路线与微创局修直通规则
+- **微创单点修图直通（优先！）**：当灰模主视图整体已定稿（95%+ 满意），仅需极细微局部修补（如抹除脚踝细缝、微调单根指尖、修掉局部杂点）时，**直接走内置 `image-generator` Subagent 或 Codex 订阅内置修图**，能 100% 锁死原图其余像素且规避 ChatGPT 多轮编辑的版权拦截。
 - **内置 `image-generator` Subagent / Codex 订阅内置生图**：配额充足时可直接一步调用（Antigravity 遇 `HTTP 429` 自动切回外部 Chrome MCP → ChatGPT；Codex 端可直接走订阅额度生图或同样走外部 Chrome MCP）。
 - **用户自带图**：若用户已在即梦 / Midjourney / 手绘完成灰模或四视图，直接接入 Stage 2。
 
@@ -49,7 +50,39 @@
    - **`上传背图`**：角色背面朝向镜头
    - **`上传左图`**：小鲸鱼**头部朝画面左侧 `←`** → 上传**角色面朝画面左侧 `←`** 的那张侧视图
    - **`上传右图`**：小鲸鱼**头部朝画面右侧 `→`** → 上传**角色面朝画面右侧 `→`** 的那张侧视图
-4. 点击「立即生成」，使用 `schedule` 按页面预计剩余时间（通常 2–3 分钟）定时唤醒，完成后点击「下载 → `glb`」，从 `~/Downloads/` 拷贝至 `raw_3d/`。
+4. 点击「立即生成」，使用 `schedule` 按页面预计剩余时间（通常 2–3 分钟）定时唤醒，完成后先 `select_page` 切到混元标签页，再用 MCP `click` 点击「下载 → `glb`」，从 `~/Downloads/` 拷贝至 `raw_3d/`。
+
+#### 实测验证的一键批处理 JS 片段（1 轮完成混元 3D 配置并打开上传弹窗）
+> 注意：混元 3D 使用 TDesign 组件，直接 `el.click()` 会静默失效，必须派发完整鼠标事件序列 `pointerdown → mousedown → pointerup → mouseup → click`；纹理开关以 `t-is-checked` 类名幂等判断。
+
+```javascript
+async () => {
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const fire = el => el && ['pointerdown','mousedown','pointerup','mouseup','click'].forEach(ev =>
+    el.dispatchEvent(new MouseEvent(ev, { bubbles: true, cancelable: true, view: window }))
+  );
+  // 1) 切至上传多视图
+  const radio = [...document.querySelectorAll('input[type="radio"]')].find(r => (r.closest('label')?.innerText || '').includes('上传多视图'));
+  fire(radio?.closest('label'));
+  await sleep(250);
+  // 2) 选 500k 面数
+  const f500 = [...document.querySelectorAll('*')].find(n => n.childNodes.length === 1 && n.textContent.trim() === '500k');
+  fire(f500);
+  await sleep(200);
+  // 3) 幂等关闭「纹理生成」（单色手涂模式；需彩模则反过来保证包含 t-is-checked）
+  const texSw = [...document.querySelectorAll('[role="switch"]')].find(s => (s.parentElement?.innerText || s.parentElement?.parentElement?.innerText || '').includes('纹理生成'));
+  if (texSw && texSw.className.includes('t-is-checked')) { fire(texSw); await sleep(200); }
+  // 4) 打开「添加多视图」弹窗
+  const addBtn = [...document.querySelectorAll('*')].find(n => n.childNodes.length === 1 && n.textContent.trim().startsWith('添加多视图'));
+  fire(addBtn?.parentElement || addBtn);
+  await sleep(300);
+  return {
+    multiView: !!radio?.checked,
+    textureOff: !(texSw?.className || '').includes('t-is-checked'),
+    modalOpen: [...document.querySelectorAll('*')].some(n => n.childNodes.length === 1 && n.textContent.trim() === '上传正图' && n.offsetParent !== null)
+  };
+}
+```
 
 ### 备选路线（API / 开源云端 / 本地离线）
 - **微软 TRELLIS / TRELLIS.2（MIT 开源）**：适合需要纯 MIT 商用协议的场景，可在 Hugging Face Space / Replicate / Fal 调用多视图或单图生 `.glb`。

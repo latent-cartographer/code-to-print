@@ -309,6 +309,60 @@ def audit_foot_leveling(mesh: trimesh.Trimesh) -> dict[str, Any]:
     }
 
 
+def auto_level_feet(
+    mesh: trimesh.Trimesh,
+    target_height_mm: float,
+    max_delta_to_correct_mm: float = 4.0,
+    max_roll_deg: float = 3.0,
+) -> trimesh.Trimesh:
+    """Apply subtle Y-axis roll correction so left/right planted feet sit dead-level (<= 0.02 mm)."""
+    mesh = mesh.copy()
+    initial = audit_foot_leveling(mesh)
+    if initial["delta_mm"] <= 0.05 or initial["delta_mm"] > max_delta_to_correct_mm:
+        return mesh
+
+    total_roll_deg = 0.0
+    for _ in range(4):
+        verts = mesh.vertices
+        lower = verts[verts[:, 2] <= min(18.0, mesh.extents[2] * 0.14)]
+        left = lower[lower[:, 0] < -2.0]
+        right = lower[lower[:, 0] > 2.0]
+        if len(left) < 10 or len(right) < 10:
+            break
+        l_idx = int(np.argmin(left[:, 2]))
+        r_idx = int(np.argmin(right[:, 2]))
+        lx, lz = float(left[l_idx, 0]), float(left[l_idx, 2])
+        rx, rz = float(right[r_idx, 0]), float(right[r_idx, 2])
+        delta = abs(rz - lz)
+        if delta <= 0.015 or (rx - lx) < 5.0:
+            break
+        # Rotate around Y axis: z' = -x*sin(theta) + z*cos(theta) => tan(theta) = (rz - lz) / (rx - lx)
+        step_deg = math.degrees(math.atan2(rz - lz, rx - lx))
+        remaining = max_roll_deg - abs(total_roll_deg)
+        if remaining <= 1e-4:
+            break
+        step_deg = max(-remaining, min(remaining, step_deg))
+        rot_y = trimesh.transformations.rotation_matrix(math.radians(step_deg), [0, 1, 0])
+        mesh.apply_transform(rot_y)
+        total_roll_deg += step_deg
+        mesh.apply_translation([0.0, 0.0, -float(mesh.bounds[0, 2])])
+
+    if abs(total_roll_deg) > 1e-4:
+        h = float(mesh.extents[2])
+        if h > 1e-6:
+            mesh.apply_scale(target_height_mm / h)
+        bounds = mesh.bounds
+        cx = 0.5 * (bounds[0, 0] + bounds[1, 0])
+        cy = 0.5 * (bounds[0, 1] + bounds[1, 1])
+        mesh.apply_translation([-cx, -cy, -float(bounds[0, 2])])
+        after = audit_foot_leveling(mesh)
+        print(
+            f"[level] Auto-leveled stance feet by {total_roll_deg:+.3f} deg Y-roll: "
+            f"delta {initial['delta_mm']:.3f} mm -> {after['delta_mm']:.3f} mm."
+        )
+    return mesh
+
+
 # ---------------------------------------------------------------------------
 # Procedural Chamfered Display Base + Precision +0.25mm Boolean Foot Sockets
 # ---------------------------------------------------------------------------
@@ -761,6 +815,7 @@ def export_deliverables(
         for preset_name in (
             "bambu_a1_figurine_04mm_process.json",
             "bambu_a1_figurine_02mm_process.json",
+            "bambu_x2d_figurine_04mm_dual_petg_support_process.json",
         ):
             src = TEMPLATES_DIR / preset_name
             if src.exists():
@@ -785,7 +840,8 @@ def main() -> None:
     parser.add_argument("--base-style", choices=["octagonal", "circular", "none"], default="octagonal")
     parser.add_argument("--remesh", action="store_true", help="Force watertight voxel remesh")
     parser.add_argument("--reinforce-thin", action="store_true", help="Thicken delicate claws/fingers for 0.4mm nozzle")
-    parser.add_argument("--no-copy-presets", action="store_true", help="Skip copying Bambu A1 slicer presets")
+    parser.add_argument("--no-auto-level", action="store_true", help="Disable automatic subtle Y-roll foot leveling")
+    parser.add_argument("--no-copy-presets", action="store_true", help="Skip copying Bambu A1/X2D slicer presets")
     args = parser.parse_args()
 
     spec = dict(DEFAULT_SPEC)
@@ -799,6 +855,8 @@ def main() -> None:
     print(f"[load] Loading {args.input} as '{model_name}' (target height={target_h:.1f} mm)...")
     raw = keep_largest_components(load_any_mesh(args.input))
     mesh = orient_and_scale(raw, args.input, target_h, up_axis=args.up_axis, rotate_z_deg=args.rotate_z)
+    if not args.no_auto_level:
+        mesh = auto_level_feet(mesh, target_h)
 
     figure_mesh, figure_mani, was_remeshed = ensure_printable_manifold(
         mesh, spec, force_remesh=args.remesh, reinforce_thin=args.reinforce_thin
