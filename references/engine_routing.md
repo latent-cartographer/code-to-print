@@ -10,7 +10,7 @@
 1. **默认直连已开标签页**：先调一次 `list_pages`，若已有 `chatgpt.com` 或 `3d.hunyuan.tencent.com` 标签页直接 `select_page` 复用，避免重复 `new_page` 等待冷启动。
 2. **用精简 `evaluate_script` 代替全量 `take_snapshot`**：ChatGPT / 混元 3D 页面 DOM 树极大，全量 `take_snapshot` 会把数万字符塞进上下文严重拖慢推理。**仅在首次需要获取 `upload_file` 的目标 `uid` 时执行一次 `take_snapshot`**；查进度、查按钮、判断生成是否完成一律用单行 `evaluate_script` 只返回 50 字以内的 JSON 状态（如 `{generating, progress, downloadReady, lastImgSrc}`）。
 3. **多步配置合并为单次 `evaluate_script` 批量执行**：例如在混元 3D 中一次性完成「切至高模 → 选多视图 → 选 V3.6 → 选 500k → 开/关纹理」，把 8–10 轮 `snapshot + click` 往返压缩为 **1 轮**。
-4. **精准定时唤醒（零轮询空转）**：提交生成后直接看页面预计时间，用 `schedule` 一次性定时（ChatGPT 生图 `55s`，混元 V3.6 500k `150–180s`），醒来后用一条 `evaluate_script` 检查是否就绪，杜绝每隔 10 秒截图/快照空转。
+4. **精准定时唤醒（零轮询空转）**：提交生成后直接看页面预计时间，用 `schedule` 一次性定时（ChatGPT 生图 `55s`，混元 V3.6 500k `150–180s`），醒来后用一条 `evaluate_script` 检查是否就绪，杜绝每隔 10 秒截图/快照空转（若运行在 Codex CLI 等无 `schedule` 定时器的 Agent 中，改用单次轻量等待后再发 `evaluate_script` 检查）。
 5. **无损直取产物与虚拟滚动防重**：ChatGPT 多轮生图会话会虚拟化回收顶部旧图 DOM，**严禁仅凭 `imgs.length >= N` 判定新图已出**；发送前必须先记录当前最后一张生成图的 `prevImgSrc`，等待至 `stopBtn === false` 且 `lastImgSrc !== prevImgSrc` 后，再通过 `evaluate_script` 拉取原始 `blob:` 字节流无损保存（避免截图降质或误取旧图）。混元 3D 点下载后直接用 Shell 从 `~/Downloads/` 取最新 `.glb`。
 
 ---
@@ -27,7 +27,7 @@
 6. 在同一 ChatGPT 对话里继续请求生成 16:9 横向正交四视图并保存为 `turnaround/00_4view_sheet.png`（同样遵守 `prevImgSrc` 防重比对）。
 
 ### 备选路线
-- **内置 `image-generator` Subagent**：配额充足时可直接一步调用（遇 `HTTP 429` 自动切回外部 Chrome MCP → ChatGPT）。
+- **内置 `image-generator` Subagent / Codex 订阅内置生图**：配额充足时可直接一步调用（Antigravity 遇 `HTTP 429` 自动切回外部 Chrome MCP → ChatGPT；Codex 端可直接走订阅额度生图或同样走外部 Chrome MCP）。
 - **用户自带图**：若用户已在即梦 / Midjourney / 手绘完成灰模或四视图，直接接入 Stage 2。
 
 ---
