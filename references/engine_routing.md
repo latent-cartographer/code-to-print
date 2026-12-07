@@ -1,6 +1,17 @@
 # 引擎路由手册 · 2D 生图与 3D 高模生成
 
-本 Skill 默认优先走 **零额外 API 费用、精度最高** 的外部 Chrome MCP 联动路线，同时预留标准 API 路线作为备选。
+本 Skill 默认优先走 **零额外 API 费用、精度最高** 的外部 Chrome MCP（`chrome-devtools`）联动路线，同时预留标准 API 路线作为备选。
+
+---
+
+## 零、Chrome DevTools MCP 极速低轮次规范（必守 · 提速 3–5×）
+
+操作 ChatGPT 与腾讯混元 3D 时，**禁止**退回到内置 `browser` 子代理（无法复用外部已登录会话），且严禁“每点一下就 `take_snapshot` 一次”的慢速交互，必须遵守以下 5 条提速铁律：
+1. **默认直连已开标签页**：先调一次 `list_pages`，若已有 `chatgpt.com` 或 `3d.hunyuan.tencent.com` 标签页直接 `select_page` 复用，避免重复 `new_page` 等待冷启动。
+2. **用精简 `evaluate_script` 代替全量 `take_snapshot`**：ChatGPT / 混元 3D 页面 DOM 树极大，全量 `take_snapshot` 会把数万字符塞进上下文严重拖慢推理。**仅在首次需要获取 `upload_file` 的目标 `uid` 时执行一次 `take_snapshot`**；查进度、查按钮、判断生成是否完成一律用单行 `evaluate_script` 只返回 50 字以内的 JSON 状态（如 `{generating, progress, downloadReady, imgCount}`）。
+3. **多步配置合并为单次 `evaluate_script` 批量执行**：例如在混元 3D 中一次性完成「切至高模 → 选多视图 → 选 V3.6 → 选 500k → 开/关纹理」，把 8–10 轮 `snapshot + click` 往返压缩为 **1 轮**。
+4. **精准定时唤醒（零轮询空转）**：提交生成后直接看页面预计时间，用 `schedule` 一次性定时（ChatGPT 生图 `55s`，混元 V3.6 500k `150–180s`），醒来后用一条 `evaluate_script` 检查是否就绪，杜绝每隔 10 秒截图/快照空转。
+5. **无损直取产物**：ChatGPT 图片直接用 `evaluate_script` 读取目标 `<img>` 的原始 `blob:`/URL 并保存（避免多次截图），混元 3D 点下载后直接用 Shell 从 `~/Downloads/` 取最新 `.glb`。
 
 ---
 

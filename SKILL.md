@@ -49,7 +49,7 @@ description: >-
      inputs/sketch_raw.jpg -o inputs/sketch_clean_1024.png
    ```
    用 `read_file` 目视验收纯白背景与细线条完整性。
-2. 按 [prompts_library.md](./references/prompts_library.md) 生成**纯浅灰哑光 ZBrush GK 雕塑主视图**（路由方式见 [engine_routing.md](./references/engine_routing.md)，默认外部 Chrome MCP → ChatGPT，备选内置生图）。
+2. 按 [prompts_library.md](./references/prompts_library.md) 生成**纯浅灰哑光 ZBrush GK 雕塑主视图**（严格走外部 `chrome-devtools` MCP → ChatGPT，禁止擅切内置 `browser`；并遵循 [engine_routing.md](./references/engine_routing.md) 中的**低轮次批处理 `evaluate_script` 提速规范**，减少全量 `take_snapshot`）。
    - **强制解剖规范**：人物/生物类必须显式约束手部为 **4 根长指 + 1 根位置更低、明显更短、向内对生的大拇指**，严禁 5 根等长平行指；所有细爪/细刃必须有实体厚度。
 
 ### Stage 2 · 正交四视图切分 + 硬门禁 Gate-1（解剖视觉审计）
