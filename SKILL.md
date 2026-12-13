@@ -7,7 +7,7 @@ description: >-
   model showcase videos. Use whenever the user wants to turn an image, sketch, concept, or 3D file
   into a printable figure/prop/part for FDM 3D printing (especially Bambu Lab A1) and render a
   studio turntable showcase video of the model. Also use for splitting a figurine into
-  printable parts with fixed pegs, alignment dowels, or magnet pockets.
+  printable parts, planning seams and print orientations, and fitting fixed pegs, dowels or magnets.
 ---
 
 # Code-to-Print · 全模态 3D 打印与纯模展示片工作流
@@ -90,9 +90,9 @@ uv run --project ~/.gemini/config/skills/code-to-print python \
 - 输出：分体手涂版 `*_separate_for_painting.3mf`、一体融合版 `*_merged_onepiece.3mf`、独立 `.stl`、视频用平滑法线 `.glb` + 硬法线底座 `.glb`、以及 `qa_contact_sheet.png`（6 视图 + 悬垂热力图 + 底部支撑涂画指引）和 `dfm_report.json`。
 - **【硬门禁 Gate-2】** 用 `read_file` 目视验收 `qa_contact_sheet.png` 与 `dfm_report.json`（确认正面朝向底座前徽、水密 `True`、成型尺寸不超 `256³ mm`、悬垂红区合理）。
 
-### Stage 4.5 · 固定分件与装配（按需）
+### Stage 4.5 · 自动分件与固定装配 V2.0（按需）
 
-用户要求分件、插榫、定位销或磁吸时，按 [装配指南](./references/assembly.md) 为定尺后的单实体模型制定切面和接口，运行 `scripts/split_for_print.py`。已有毫米制 Z-up STL 时可直接进入此步。保留装配坐标，禁止对各零件单独运行 Stage 4 缩放。核对爆炸图、剖面、插入采样及排版，交付分件、装配说明和试配建议。V1 仅覆盖固定装配，自动识别关节、活动范围及实物强度需另行处理。
+用户要求分件或装配时，按 [装配指南](./references/assembly.md) 对定尺后的单实体毫米制 Z-up STL 操作。站姿人形用 `scripts/split_for_print.py INPUT.stl --auto --out-dir NEW_DIR`，先看方案可加 `--preview`。按需选膝部或磁吸。检查合模图、跳过部位、贴床和接头剖面。自定义切面或非人形使用 `--plan`。禁止对分件单独定尺。交付分件、装配说明和试配建议，说明未验证的支撑和实物公差。仅支持固定接头。
 
 ### Stage 5 · 异机切片精准交付包（Bambu Lab A1）
 因切片在另一台电脑执行，不依赖本机切片器 CLI，必须随交付物一并提供：

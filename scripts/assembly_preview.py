@@ -18,21 +18,21 @@ INK = "#1a3249"
 PAPER = "#eef3f7"
 
 
-def exploded(assembly, colors):
+def exploded(assembly, colors, *, assembled=False, view=(0.44, -0.85, 0.29)):
     """Render original triangles back to front. This overview does not affect exports."""
     bounds = np.array([m.bounding_box() for m in assembly.parts.values()])
     span = np.max(bounds[:, 3:].max(0) - bounds[:, :3].min(0))
     shifts = {"body": np.zeros(3)}
     for cut in assembly.cuts:
         gap = max(0.14 * span, 3.8 * max(j["depth_mm"] for j in cut["joints"]))
-        delta = gap * np.array(cut["normal"])
+        delta = (0 if assembled else gap) * np.array(cut["normal"])
         parent = shifts[cut["parent"]]
         shifts[cut["child"]] = parent + delta
         for j in cut["joints"]:
             if "pin" in j:
                 shifts[j["pin"]] = parent + delta / 2
 
-    view = np.array([0.44, -0.85, 0.29])
+    view = np.asarray(view, dtype=float)
     view /= np.linalg.norm(view)
     right = np.cross([0, 0, 1], view)
     right /= np.linalg.norm(right)
@@ -101,7 +101,7 @@ def draw_section(ax, joint, cut, assembly, colors):
     ax.axis("off")
 
 
-def render(assembly, out):
+def render(assembly, out, *, auto=False):
     names = [k for k in assembly.parts if k not in assembly.pin_axes]
     colors = {k: PALETTE[i % len(PALETTE)] for i, k in enumerate(names)}
     colors.update({name: GOLD for name in assembly.pin_axes})
@@ -114,7 +114,7 @@ def render(assembly, out):
         def label(x, y, text, size=10, color=INK, weight="normal"):
             fig.text(x, y, text, fontsize=size, color=color, weight=weight, va="center")
 
-        label(0.044, 0.949, "CODE TO PRINT    /    ASSEMBLY     01", 10, "#437695", "bold")
+        label(0.044, 0.949, "CODE TO PRINT    /    ASSEMBLY     " + ("2.0" if auto else "01"), 10, "#437695", "bold")
         label(0.044, 0.892, "Exploded view", 23, weight="bold")
         label(0.503, 0.892, "Joint sections", 23, weight="bold")
         label(0.862, 0.949, f"MM     /     {page+1:02}   OF   {pages:02}", 9, "#537084")

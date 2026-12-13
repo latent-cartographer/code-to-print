@@ -200,7 +200,7 @@ class Assembly:
     guards: dict[str, list[Solid]] = field(default_factory=dict)
     pin_axes: dict[str, np.ndarray] = field(default_factory=dict)
 
-    def split(self, cut, wall):
+    def split(self, cut, wall, *, expected_area=None):
         keys(cut, ["parent", "child", "origin_mm", "normal", "joints"], ["x_axis"])
         parent, child = cut["parent"], cut["child"]
         require(isinstance(parent, str) and parent in self.parts and parent not in self.pin_axes,
@@ -215,6 +215,12 @@ class Assembly:
         joints = [Joint.parse(j, origin, axes, wall) for j in cut["joints"]]
         guards = [j.guards() for j in joints]
         base, cap, report = local_split(self.parts[parent], origin, axis, guards[0][1])
+        if expected_area is not None:
+            # Each new interface contributes its area twice. Reject even a
+            # connected cap if its removal also slices a neighbouring feature.
+            area = (base.surface_area()+cap.surface_area()-self.parts[parent].surface_area())/2
+            require(abs(area-expected_area) < max(.025, expected_area*1e-4),
+                    "plane cuts additional contours")
         reserved = self.guards.setdefault(parent, [])
         for old in reserved:
             require(volume(old ^ cap) <= EPS, "cut crosses a previous joint, change cut order")

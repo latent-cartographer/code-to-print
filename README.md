@@ -11,7 +11,7 @@
 ## 核心特性 / Highlights
 
 - **全模态智能路由（Input Router）**：自动识别纸面手绘草图、2D 彩图/概念图、四视图设定稿、现成 `.glb/.stl/.obj` 或纯文字描述，精准切入对应阶段，不浪费算力与时间。
-- **[固定分件与装配 V1](./references/assembly.md)** 支持局部切割、圆榫、D 形防转榫、独立定位销与磁吸孔。可选生成分件 STL、分盘 3MF、爆炸图、接口剖面和装配顺序。
+- **[自动分件与固定装配 V2.0](./references/assembly.md)** 从站姿人形整模寻找腰、颈、腕和可选膝部切面，选择接头和打印朝向。支持预览、修改、导出 STL 与分盘 3MF，并保留 V1 手动方案。
 - **物理打印踩坑沉淀的 3 道硬门禁（QA Gates）**：
   - **Gate-1（`anatomy-qa` 解剖显微镜）**：在进入 3D 重建前自动生成 `2.5×` 头雕 / 左手 / 右手 / 双脚特写质检表，根治 AI 常见“五根等长手指 / 缺对生大拇指 / 左右侧视朝向反”问题；
   - **Gate-2（DFM 体检 + 定制脚槽底座）**：自动 Y-up → Z-up 翻正、双脚落差检测、水密流形修复、`manifold3d` 精确 `+0.25 mm` 公差布尔脚槽底座、6 视图 + 悬垂热力图质检表；
@@ -89,6 +89,10 @@ uv run --project "$SKILL" python "$SKILL/scripts/prep_and_split.py" anatomy-qa \
 # 4. Gate-2：3D 几何精修 + 定制脚槽底座 + DFM 体检 + 自动打包切片预设 + 视频用 GLB
 uv run --project "$SKILL" python "$SKILL/scripts/master_for_print.py" \
   raw_3d/model_raw.glb --out-dir outputs/ --height 180 --name "Belial"
+
+# 4.5. 按需自动分件，替换成实际定尺文件名。先看方案可加 --preview
+uv run --project "$SKILL" python "$SKILL/scripts/split_for_print.py" \
+  outputs/figure.stl --auto --out-dir outputs/assembly
 
 # 5. Gate-3：生成配乐 + 双画幅纯模型展示片预览与成片
 node "$SKILL/scripts/synth_showcase_audio.mjs" --out video/audio/ --duration 18

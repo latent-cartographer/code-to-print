@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import io
 import json
+from itertools import combinations
 from pathlib import Path
 import tempfile
 
@@ -13,7 +14,8 @@ import manifold3d as md
 import numpy as np
 import trimesh as tm
 
-from assembly_geometry import build, require, vector
+from assembly_geometry import build, require, vector, volume
+from assembly_landmarks import DEFAULT, REGIONS
 
 
 def orient(solid, rotation, pin_axis):
@@ -106,7 +108,33 @@ def save_plates(meshes, placements, out):
                     f"{key}: invalid 3MF round trip")
 
 
-def export(assembly, plan, out, bed, source_hash):
+def reassemble(meshes, parts, original):
+    """Validate the actual float32 STL round trip, including all non-adjacent pairs."""
+    restored = {}
+    for name, mesh in meshes.items():
+        inverse = np.linalg.inv(parts[name]["model_to_stl"])
+        points = tm.transform_points(mesh.vertices, inverse)
+        solid = md.Manifold(md.Mesh64(np.ascontiguousarray(points, dtype=np.float64),
+                                      np.ascontiguousarray(mesh.faces, dtype=np.uint64)))
+        require(volume(solid) > 0, f"{name}: invalid inverse transform")
+        restored[name] = solid
+    bounds = np.array([s.bounding_box() for s in restored.values()])
+    actual = np.r_[bounds[:, :3].min(0), bounds[:, 3:].max(0)]
+    delta = float(np.max(abs(actual-original.bounding_box())))
+    require(delta < .001, "reassembled bounds changed by at least 0.001 mm")
+    # Independently rounded oblique faces can contribute tiny positive volumes.
+    tolerance = .001
+    worst, count = 0., 0
+    for a, b in combinations(restored, 2):
+        overlap = volume(restored[a] ^ restored[b])
+        require(overlap < tolerance, f"{a} and {b} overlap by {overlap:.5g} mm³ after STL export")
+        worst = max(worst, overlap)
+        count += 1
+    return dict(pairs=count, max_overlap_mm3=worst, tolerance_mm3=tolerance,
+                max_bounds_error_mm=delta, size_mm=(actual[3:]-actual[:3]).tolist())
+
+
+def export(assembly, plan, out, bed, source_hash, *, original=None):
     rotations = plan.get("print_rotations_deg", {})
     require(isinstance(rotations, dict) and rotations.keys() <= assembly.parts.keys()
             and all(v is not None for v in rotations.values()),
@@ -137,19 +165,26 @@ def export(assembly, plan, out, bed, source_hash):
     report = dict(version=1, source_sha256=source_hash, build_volume_mm=bed, parts=parts,
                   cuts=assembly.cuts, assembly_order=[c["child"] for c in reversed(assembly.cuts)],
                   checks="Sampled straight insertion only. No physical fit or strength test.")
+    if original is not None:
+        report["reassembly"] = reassemble(meshes, parts, original)
+        report["checks"] = "Sampled insertion and reassembled STL bounds and overlaps. No physical fit test."
     for filename, data in [("plan.json", plan), ("assembly.json", report)]:
         (out / filename).write_text(json.dumps(data, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     from assembly_preview import render
-    render(assembly, out)
+    render(assembly, out, auto=original is not None)
     guides(report, out)
     return report
 
 
-def run(source, plan_path, dest, bed=None):
+def run(source, plan_path, dest, bed=None, *, auto=False, regions=DEFAULT, wall=1.2,
+        magnetic=False, preview=False):
     """Take the exported figure STL as the sole authority on coordinates and scale."""
-    plan_path, dest = Path(plan_path), Path(dest)
+    dest = Path(dest)
+    require(auto == (plan_path is None), "choose a manual plan or automatic planning")
+    require(not auto or source is not None, "automatic planning needs an upright STL")
+    require(auto or not preview, "preview requires auto")
+    bed = list(bed) if bed is not None else [256, 256, 256]
     require(not dest.exists(), f"{dest} already exists, choose a new output directory")
-    plan = json.loads(plan_path.read_text(encoding="utf-8"))
     if source is None:
         mesh = tm.creation.box(extents=[54, 14, 18]).apply_translation([0, 0, 9])
         source_bytes = mesh.export(file_type="stl")
@@ -161,12 +196,28 @@ def run(source, plan_path, dest, bed=None):
     require(mesh.is_volume, "input must be a watertight, oriented STL with positive volume")
     solid = md.Manifold(md.Mesh(np.ascontiguousarray(mesh.vertices, dtype=np.float32),
                                 np.ascontiguousarray(mesh.faces, dtype=np.uint32)))
-    assembly = build(solid, plan)
+    source_hash = hashlib.sha256(source_bytes).hexdigest()
+    if auto:
+        from assembly_planner import propose
+        assembly, plan, analysis = propose(solid, bed, regions=regions, wall=wall, magnetic=magnetic)
+        analysis.update(source_sha256=source_hash, build_volume_mm=bed)
+    else:
+        plan = json.loads(Path(plan_path).read_text(encoding="utf-8"))
+        assembly = build(solid, plan)
     dest.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=dest.parent, prefix=".assembly-") as stage:
-        report = export(assembly, plan, Path(stage), bed if bed is not None else [256, 256, 256],
-                        hashlib.sha256(source_bytes).hexdigest())
-        Path(stage).rename(dest)
+        out = Path(stage)
+        if preview:
+            (out / "plan.json").write_text(json.dumps(plan, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+            report = analysis
+        else:
+            report = export(assembly, plan, out, bed, source_hash, original=solid if auto else None)
+            if auto:
+                analysis["reassembly"] = report["reassembly"]
+        if auto:
+            from assembly_review import review
+            review(assembly, analysis, out)
+        out.rename(dest)
     print(f"[assembly] {len(assembly.parts)} parts, {len(assembly.cuts)} cuts -> {dest}")
     return report
 
@@ -175,18 +226,30 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("input", nargs="?", type=Path, help="Single solid STL, millimetres, Z up")
     cli.add_argument("--coupon", action="store_true", help="Use a built-in 54 x 14 x 18 mm fit block")
-    cli.add_argument("--plan", type=Path, help="Fixed-joint plan (JSON v1)")
+    mode = cli.add_mutually_exclusive_group()
+    mode.add_argument("--plan", type=Path, help="Fixed-joint plan (JSON v1)")
+    mode.add_argument("--auto", action="store_true", help="Plan fixed joints on an upright figurine")
+    cli.add_argument("--regions", nargs="+", choices=REGIONS, help="Default: waist neck wrists")
+    cli.add_argument("--min-wall-mm", type=float, help="Automatic mode stock reserve (default 1.2)")
+    cli.add_argument("--magnet-hands", action="store_true", help="Use 3 x 2 mm magnets at accepted wrists")
+    cli.add_argument("--preview", action="store_true", help="Review automatic plan without printing files")
     cli.add_argument("--out-dir", type=Path, required=True, help="New assembly directory")
     cli.add_argument("--bed-mm", type=float, nargs=3, metavar=("X", "Y", "Z"))
     args = cli.parse_args()
+    if not args.auto and (args.preview or args.regions or args.min_wall_mm is not None or args.magnet_hands):
+        cli.error("automatic planning options require --auto")
+    if args.coupon and args.auto:
+        cli.error("--coupon cannot be used with --auto")
     if args.coupon:
         if args.input:
             cli.error("--coupon replaces the input STL")
         args.plan = args.plan or Path(__file__).resolve().parents[1] / "templates/assembly_coupon.json"
-    elif not args.input or not args.plan:
-        cli.error("supply INPUT.stl and --plan, or --coupon")
+    elif not args.input or not (args.plan or args.auto):
+        cli.error("supply INPUT.stl with --auto or --plan, or use --coupon")
     try:
-        run(args.input, args.plan, args.out_dir, args.bed_mm)
+        run(args.input, args.plan, args.out_dir, args.bed_mm, auto=args.auto, regions=args.regions or DEFAULT,
+            wall=1.2 if args.min_wall_mm is None else args.min_wall_mm,
+            magnetic=args.magnet_hands, preview=args.preview)
     except (ValueError, OSError, RuntimeError) as err:
         cli.error(str(err))
 

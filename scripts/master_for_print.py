@@ -842,11 +842,15 @@ def main() -> None:
     parser.add_argument("--reinforce-thin", action="store_true", help="Thicken delicate claws/fingers for 0.4mm nozzle")
     parser.add_argument("--no-auto-level", action="store_true", help="Disable automatic subtle Y-roll foot leveling")
     parser.add_argument("--no-copy-presets", action="store_true", help="Skip copying Bambu A1/X2D slicer presets")
-    parser.add_argument("--assembly-plan", type=Path,
-                        help="Also split the final millimetre figure STL using a v1 fixed-joint plan")
+    assembly_mode = parser.add_mutually_exclusive_group()
+    assembly_mode.add_argument("--assembly-auto", action="store_true",
+                               help="Automatically plan and split an upright figurine after mastering")
+    assembly_mode.add_argument("--assembly-plan", type=Path,
+                               help="Also split the final millimetre figure STL using a v1 fixed-joint plan")
     args = parser.parse_args()
-    if args.assembly_plan and (not args.assembly_plan.is_file() or (args.out_dir / "assembly").exists()):
-        parser.error("supply an existing assembly plan and an output path with no assembly/ yet")
+    if (args.assembly_plan and not args.assembly_plan.is_file()) or (
+            (args.assembly_auto or args.assembly_plan) and (args.out_dir / "assembly").exists()):
+        parser.error("check plan path and choose an output path with no assembly/ yet")
 
     spec = dict(DEFAULT_SPEC)
     if args.spec and args.spec.exists():
@@ -893,11 +897,11 @@ def main() -> None:
         copy_presets=not args.no_copy_presets,
     )
     export_video_glbs(figure_mesh, base_mesh, spec, model_name, args.out_dir)
-    if args.assembly_plan:
+    if args.assembly_plan or args.assembly_auto:
         from split_for_print import run
         try:
             run(files["figure_stl"], args.assembly_plan, args.out_dir / "assembly",
-                spec["printer"]["build_volume_mm"])
+                spec["printer"]["build_volume_mm"], auto=args.assembly_auto)
         except (ValueError, OSError, RuntimeError) as err:
             parser.error(f"assembly failed (whole figure retained): {err}")
     print("[done] Code-to-Print 3D mastering complete!")
