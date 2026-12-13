@@ -1,0 +1,64 @@
+{
+  "version": 1,
+  "expected_size_mm": [
+    54,
+    14,
+    18
+  ],
+  "min_wall_mm": 1.2,
+  "cuts": [
+    {
+      "parent": "body",
+      "child": "lid",
+      "origin_mm": [
+        0,
+        0,
+        9
+      ],
+      "normal": [
+        0,
+        0,
+        1
+      ],
+      "joints": [
+        {
+          "type": "d_peg",
+          "offset_mm": [
+            -20,
+            0
+          ],
+          "diameter_mm": 6,
+          "depth_mm": 6
+        },
+        {
+          "type": "peg",
+          "offset_mm": [
+            -6,
+            0
+          ],
+          "diameter_mm": 4,
+          "depth_mm": 4
+        },
+        {
+          "type": "dowel",
+          "offset_mm": [
+            7,
+            0
+          ],
+          "diameter_mm": 5,
+          "depth_mm": 5.5
+        },
+        {
+          "type": "magnet",
+          "offset_mm": [
+            20,
+            0
+          ],
+          "diameter_mm": 3,
+          "depth_mm": 2,
+          "radial_clearance_mm": 0.15
+        }
+      ]
+    }
+  ]
+}

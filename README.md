@@ -11,6 +11,7 @@
 ## 核心特性 / Highlights
 
 - **全模态智能路由（Input Router）**：自动识别纸面手绘草图、2D 彩图/概念图、四视图设定稿、现成 `.glb/.stl/.obj` 或纯文字描述，精准切入对应阶段，不浪费算力与时间。
+- **[固定分件与装配 V1](./references/assembly.md)** 支持局部切割、圆榫、D 形防转榫、独立定位销与磁吸孔。可选生成分件 STL、分盘 3MF、爆炸图、接口剖面和装配顺序。
 - **物理打印踩坑沉淀的 3 道硬门禁（QA Gates）**：
   - **Gate-1（`anatomy-qa` 解剖显微镜）**：在进入 3D 重建前自动生成 `2.5×` 头雕 / 左手 / 右手 / 双脚特写质检表，根治 AI 常见“五根等长手指 / 缺对生大拇指 / 左右侧视朝向反”问题；
   - **Gate-2（DFM 体检 + 定制脚槽底座）**：自动 Y-up → Z-up 翻正、双脚落差检测、水密流形修复、`manifold3d` 精确 `+0.25 mm` 公差布尔脚槽底座、6 视图 + 悬垂热力图质检表；
@@ -106,6 +107,17 @@ node "$SKILL/scripts/render_model_showcase.mjs" \
 ```
 
 ---
+
+## 可选的 Stage 4.5 分件与装配
+
+在仓库根目录用内置试配块验证四种接头。保持 100% 比例，先检查切片中的孔口，再决定是否调整间隙。
+
+```bash
+uv run python scripts/split_for_print.py --coupon --out-dir demo-fit
+uv run python -m unittest discover -s tests -v
+```
+
+处理自己的模型时，按[装配指南](./references/assembly.md)确定切面和接头，在 Stage 4 命令中加入 `--assembly-plan plan.json`。也可直接向 `scripts/split_for_print.py` 提供定尺后的单实体 STL。V1 需要提供切点与方向，保留原有整模和底座输出。
 
 ## License
 
