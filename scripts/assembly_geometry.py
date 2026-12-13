@@ -200,7 +200,7 @@ class Assembly:
     guards: dict[str, list[Solid]] = field(default_factory=dict)
     pin_axes: dict[str, np.ndarray] = field(default_factory=dict)
 
-    def split(self, cut, wall, *, expected_area=None):
+    def cut_frame(self, cut):
         keys(cut, ["parent", "child", "origin_mm", "normal", "joints"], ["x_axis"])
         parent, child = cut["parent"], cut["child"]
         require(isinstance(parent, str) and parent in self.parts and parent not in self.pin_axes,
@@ -210,8 +210,12 @@ class Assembly:
                 "child must be a unique lowercase part ID, excluding world and pin_*")
         origin = vector(cut["origin_mm"], 3, "origin_mm")
         axes = frame(cut)
-        axis = axes[:, 2]
         require(isinstance(cut["joints"], list) and cut["joints"], "empty joint list")
+        return parent, child, origin, axes
+
+    def split(self, cut, wall, *, expected_area=None):
+        parent, child, origin, axes = self.cut_frame(cut)
+        axis = axes[:, 2]
         joints = [Joint.parse(j, origin, axes, wall) for j in cut["joints"]]
         guards = [j.guards() for j in joints]
         base, cap, report = local_split(self.parts[parent], origin, axis, guards[0][1])

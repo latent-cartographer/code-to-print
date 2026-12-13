@@ -20,6 +20,9 @@ def candidates(assembly, name, mesh):
     for cut in assembly.cuts:
         if name in (cut["child"], cut["parent"]):
             yield np.array(cut["normal"]) * (1 if name == cut["child"] else -1)
+            if cut["joints"][0]["type"] == "hinge":
+                yield np.array(cut["x_axis"])
+                yield -np.array(cut["x_axis"])
     # Large pre-existing flats and diagonal support alternatives.
     for i in np.argsort(-mesh.area_faces)[:6]:
         if mesh.area_faces[i] > .002 * mesh.area:

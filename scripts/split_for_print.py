@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Split a mastered, Z-up millimetre STL into fixed-joint parts, preserving scale."""
+"""Split a mastered, Z-up millimetre STL into fixed or articulated parts, preserving scale."""
 from __future__ import annotations
 
 import argparse
@@ -61,9 +61,10 @@ def pack(meshes, bed, gap=12.0, margin=8.0):
 
 
 def guides(report, out):
-    labels = {"peg": "圆榫", "d_peg": "D 形防转榫", "dowel": "独立定位销", "magnet": "磁吸孔"}
+    labels = {"peg": "圆榫", "d_peg": "D 形防转榫", "dowel": "独立定位销", "magnet": "磁吸孔",
+              "ball": "球关节", "hinge": "铰链"}
     lines = ["# 分件与装配", "", "尺寸单位为 mm。保持 100% 缩放。每盘 3MF 已含对应的 STL，二选一打印。",
-             "排版只考虑零件包围盒。切片前检查支撑、悬空面、热床边界和孔口。先试配，再粘接。", "",
+             "排版只考虑零件包围盒。切片前检查支撑、悬空面、热床边界和孔口。固定件先试配。活动面、轴孔、弹性开槽禁止粘接。", "",
              "| 盘号 | 零件 | XYZ 尺寸 | 平面贴床面积 mm² |", "|---|---|---|---|"]
     for name, part in report["parts"].items():
         size = " × ".join(f"{x:.2f}" for x in part["size_mm"])
@@ -75,6 +76,9 @@ def guides(report, out):
         lines += [f'### {i}. 将 `{c["child"]}` 装到 `{c["parent"]}`', ""]
         for j in c["joints"]:
             kind = j["type"]
+            if kind in ("ball", "hinge"):
+                lines.append(f'- {labels[kind]}。{j["hardware"].rstrip("。")}。{j["assembly_note"]}')
+                continue
             desc = f'{labels[kind]} · Ø{j["diameter_mm"]:g} × {j.get("pin_length_mm", j["depth_mm"]):g}'
             if kind == "magnet":
                 desc += "，另备两枚磁铁。确认相吸后分别固定，避免突出。小磁铁请远离儿童。"
@@ -145,6 +149,17 @@ def export(assembly, plan, out, bed, source_hash, *, original=None):
         path = out / f"{name}.stl"
         mesh.export(path)
         actual = tm.load_mesh(path)
+        # Float32 STL can collapse two vertices of a tiny sliver to
+        # one point. Discard only faces with repeated indices, then
+        # re-read the actual file and apply every original check.
+        faces = actual.faces
+        valid = ((faces[:, 0] != faces[:, 1]) & (faces[:, 1] != faces[:, 2])
+                 & (faces[:, 2] != faces[:, 0]))
+        if not valid.all():
+            actual.update_faces(valid)
+            actual.remove_unreferenced_vertices()
+            actual.export(path)
+            actual = tm.load_mesh(path)
         require(actual.is_volume and actual.body_count == 1
                 and np.isclose(actual.volume, solid.volume(), rtol=2e-5, atol=1e-4),
                 f"{name}: STL is not one closed solid at float32 precision")
@@ -153,6 +168,7 @@ def export(assembly, plan, out, bed, source_hash, *, original=None):
         airborne = actual.triangles_center[:, 2] > 0.8
         steep = actual.face_normals[:, 2] < -np.sin(np.radians(45))
         parts[name] = dict(size_mm=actual.extents.tolist(), triangles=len(actual.faces),
+                           collapsed_faces_removed=int((~valid).sum()),
                            volume_mm3=float(actual.volume), watertight=bool(actual.is_watertight),
                            bed_contact_mm2=round(float(actual.area_faces[on_bed].sum()), 3),
                            overhang_gt45_pct=round(float(actual.area_faces[airborne & steep].sum()
@@ -168,24 +184,48 @@ def export(assembly, plan, out, bed, source_hash, *, original=None):
     if original is not None:
         report["reassembly"] = reassemble(meshes, parts, original)
         report["checks"] = "Sampled insertion and reassembled STL bounds and overlaps. No physical fit test."
+    if plan.get("version") == 3:
+        report.update(version=3, motion_report="motion_report.json")
     for filename, data in [("plan.json", plan), ("assembly.json", report)]:
         (out / filename).write_text(json.dumps(data, indent=2, allow_nan=False) + "\n", encoding="utf-8")
-    from assembly_preview import render
-    render(assembly, out, auto=original is not None)
+    if plan.get("version") != 3:
+        from assembly_preview import render
+        render(assembly, out, auto=original is not None)
     guides(report, out)
     return report
 
 
-def run(source, plan_path, dest, bed=None, *, auto=False, regions=DEFAULT, wall=1.2,
-        magnetic=False, preview=False):
+def run(source, plan_path, dest, bed=None, *, auto=False, regions=None, wall=1.2,
+        magnetic=False, preview=False, articulate=False, joint_test=None, waist_ball=False,
+        step=None, pose_path=None):
     """Take the exported figure STL as the sole authority on coordinates and scale."""
     dest = Path(dest)
-    require(auto == (plan_path is None), "choose a manual plan or automatic planning")
-    require(not auto or source is not None, "automatic planning needs an upright STL")
-    require(auto or not preview, "preview requires auto")
+    require(sum((auto, articulate, joint_test is not None)) <= 1, "choose one mode")
+    require(not (auto or articulate) or (source is not None and plan_path is None),
+            "automatic planning needs only an upright STL")
+    require(not waist_ball or articulate, "--waist-ball requires --articulate")
+    plan = None
+    if joint_test is not None:
+        require(source is None, "--joint-test replaces the input STL")
+        from articulated_build import coupon
+        size, plan = coupon(joint_test)
+    if plan_path is not None:
+        plan = json.loads(Path(plan_path).read_text(encoding="utf-8"))
+        require(isinstance(plan, dict), "expected a JSON plan object")
+    require(auto or articulate or plan is not None, "choose a plan or automatic planning")
+    motion = articulate or (plan is not None and plan.get("version") == 3)
+    require(motion or (joint_test is None and step is None and pose_path is None),
+            "joint tests, step and pose require V3")
+    require(motion or auto or not preview, "preview requires auto or V3")
+    require(not (motion and source is None and joint_test is None), "V3 needs an STL or --joint-test")
+    if regions is None:
+        regions = (*DEFAULT, "knees") if articulate else DEFAULT
     bed = list(bed) if bed is not None else [256, 256, 256]
     require(not dest.exists(), f"{dest} already exists, choose a new output directory")
-    if source is None:
+    if joint_test is not None:
+        mesh = tm.creation.box(extents=size)
+        source_bytes = mesh.export(file_type="stl")
+    elif source is None:
         mesh = tm.creation.box(extents=[54, 14, 18]).apply_translation([0, 0, 9])
         source_bytes = mesh.export(file_type="stl")
     else:
@@ -197,12 +237,15 @@ def run(source, plan_path, dest, bed=None, *, auto=False, regions=DEFAULT, wall=
     solid = md.Manifold(md.Mesh(np.ascontiguousarray(mesh.vertices, dtype=np.float32),
                                 np.ascontiguousarray(mesh.faces, dtype=np.uint32)))
     source_hash = hashlib.sha256(source_bytes).hexdigest()
-    if auto:
+    if motion:
+        from articulated_io import prepare
+        assembly, plan, analysis = prepare(solid, source_hash, bed, plan, regions, wall, magnetic,
+                                           waist_ball, step, pose_path)
+    elif auto:
         from assembly_planner import propose
         assembly, plan, analysis = propose(solid, bed, regions=regions, wall=wall, magnetic=magnetic)
         analysis.update(source_sha256=source_hash, build_volume_mm=bed)
     else:
-        plan = json.loads(Path(plan_path).read_text(encoding="utf-8"))
         assembly = build(solid, plan)
     dest.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=dest.parent, prefix=".assembly-") as stage:
@@ -211,10 +254,13 @@ def run(source, plan_path, dest, bed=None, *, auto=False, regions=DEFAULT, wall=
             (out / "plan.json").write_text(json.dumps(plan, indent=2, allow_nan=False) + "\n", encoding="utf-8")
             report = analysis
         else:
-            report = export(assembly, plan, out, bed, source_hash, original=solid if auto else None)
-            if auto:
+            report = export(assembly, plan, out, bed, source_hash, original=solid if auto or motion else None)
+            if auto or motion:
                 analysis["reassembly"] = report["reassembly"]
-        if auto:
+        if motion:
+            from articulated_io import write_motion
+            write_motion(assembly, analysis, out)
+        elif auto:
             from assembly_review import review
             review(assembly, analysis, out)
         out.rename(dest)
@@ -227,29 +273,34 @@ def main():
     cli.add_argument("input", nargs="?", type=Path, help="Single solid STL, millimetres, Z up")
     cli.add_argument("--coupon", action="store_true", help="Use a built-in 54 x 14 x 18 mm fit block")
     mode = cli.add_mutually_exclusive_group()
-    mode.add_argument("--plan", type=Path, help="Fixed-joint plan (JSON v1)")
+    mode.add_argument("--plan", type=Path, help="Fixed (v1) or articulated (v3) JSON plan")
+    mode.add_argument("--articulate", action="store_true", help="Plan a movable neck and knees")
+    cli.add_argument("--joint-test", choices=["ball", "waist", "hinge"], help="Generate a two-part fit test")
+    cli.add_argument("--waist-ball", action="store_true", help="Try a 10 mm ball in place of the waist dowels")
+    cli.add_argument("--step-deg", type=float, help="V3 sweep resolution, 1 to 5 degrees (default 3)")
+    cli.add_argument("--pose", type=Path, help="V3 pose JSON with child names and local axis angles")
     mode.add_argument("--auto", action="store_true", help="Plan fixed joints on an upright figurine")
-    cli.add_argument("--regions", nargs="+", choices=REGIONS, help="Default: waist neck wrists")
+    cli.add_argument("--regions", nargs="+", choices=REGIONS, help="Default: waist neck wrists, plus knees for --articulate")
     cli.add_argument("--min-wall-mm", type=float, help="Automatic mode stock reserve (default 1.2)")
     cli.add_argument("--magnet-hands", action="store_true", help="Use 3 x 2 mm magnets at accepted wrists")
     cli.add_argument("--preview", action="store_true", help="Review automatic plan without printing files")
     cli.add_argument("--out-dir", type=Path, required=True, help="New assembly directory")
     cli.add_argument("--bed-mm", type=float, nargs=3, metavar=("X", "Y", "Z"))
     args = cli.parse_args()
-    if not args.auto and (args.preview or args.regions or args.min_wall_mm is not None or args.magnet_hands):
-        cli.error("automatic planning options require --auto")
-    if args.coupon and args.auto:
-        cli.error("--coupon cannot be used with --auto")
+    automatic = args.auto or args.articulate
+    if not automatic and (args.regions or args.min_wall_mm is not None or args.magnet_hands):
+        cli.error("automatic planning options require --auto or --articulate")
+    if (args.coupon or args.joint_test) and (automatic or args.input or (args.coupon and args.joint_test)):
+        cli.error("use one test block instead of the input STL and automatic planning")
     if args.coupon:
-        if args.input:
-            cli.error("--coupon replaces the input STL")
         args.plan = args.plan or Path(__file__).resolve().parents[1] / "templates/assembly_coupon.json"
-    elif not args.input or not (args.plan or args.auto):
-        cli.error("supply INPUT.stl with --auto or --plan, or use --coupon")
+    elif not args.joint_test and not (args.input and (args.plan or automatic)):
+        cli.error("supply INPUT.stl with --auto, --articulate or --plan, or use --coupon or --joint-test")
     try:
-        run(args.input, args.plan, args.out_dir, args.bed_mm, auto=args.auto, regions=args.regions or DEFAULT,
+        run(args.input, args.plan, args.out_dir, args.bed_mm, auto=args.auto, regions=args.regions,
             wall=1.2 if args.min_wall_mm is None else args.min_wall_mm,
-            magnetic=args.magnet_hands, preview=args.preview)
+            magnetic=args.magnet_hands, preview=args.preview, articulate=args.articulate,
+            joint_test=args.joint_test, waist_ball=args.waist_ball, step=args.step_deg, pose_path=args.pose)
     except (ValueError, OSError, RuntimeError) as err:
         cli.error(str(err))
 

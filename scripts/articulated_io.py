@@ -1,0 +1,85 @@
+"""Bind a V3 plan to its source, check its motion, and write inspection material."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from articulated_build import automatic, build_motion
+from articulated_motion import analyze, check_pose, preview_pose, save_pose
+from assembly_geometry import require
+
+
+def prepare(solid, source_hash, bed, plan, regions, wall, magnetic, waist_ball, step, pose_path):
+    if plan is None:
+        assembly, plan, data = automatic(solid, bed, regions=regions, wall=wall,
+                                          magnetic=magnetic, waist_ball=waist_ball)
+    else:
+        require(plan.get("source_sha256", source_hash) == source_hash, "source_sha256 mismatch")
+        assembly, plan, data = build_motion(solid, plan, bed)
+    step = plan.get("step_deg", 3.) if step is None else step
+    plan.update(source_sha256=source_hash, step_deg=step)
+    report = analyze(assembly, step, plan.get("holding_nmm"))
+    if pose_path is None:
+        pose = preview_pose(assembly, report)
+    else:
+        angles = json.loads(Path(pose_path).read_text(encoding="utf-8"))
+        pose = check_pose(assembly, report, angles)
+    report.update(version=3, source_sha256=source_hash, build_volume_mm=bed, pose=pose,
+                  cuts=assembly.cuts, print_rotations_deg=plan["print_rotations_deg"], **data)
+    return assembly, plan, report
+
+
+def guide(report):
+    neutral, pose = report["neutral"], report["pose"]
+    lines = ["# 活动关节检查", "",
+             f'原位检查 {neutral["objects"]} 个物体、{neutral["pairs"]} 对，含金属件和摩擦垫。'
+             f'单轴步长 {report["step_deg"]:g}°，合计 {report["samples"]} 次采样（含原位与首次碰撞）。',
+             "下表为其余关节静止时，从原位连续通过的采样点。到达扫描边界仍未碰撞的方向以 * 标明。"
+             "角度按切面局部坐标系定义，采样间可能有遗漏。", "",
+             "| 转动零件 | 局部轴 | 通过范围 | 首次相交的角度和零件 |", "|---|---|---|---|"]
+    for m in report["motion"]:
+        for axis in m["axes"]:
+            bounds = []
+            for value, limit in zip((axis["min_deg"], axis["max_deg"]), axis["test_horizon_deg"]):
+                bounds.append(f"{value:g}°" + ("\\*" if value == limit else ""))
+            hits = "、".join(f'{h["deg"]:g}° {h["moving"]} / {h["fixed"]}' for h in axis["first_blocked"])
+            lines.append(f'| {m["child"]} | {axis["label"]} | {" 至 ".join(bounds)} | {hits or "未遇碰撞"} |')
+    lines += ["", "## 组合姿势", "",
+              f'沿各轴同步插值检查了 {pose["samples"]} 个姿态（含原位）。pose.glb 供静态查看，'
+              '未检查站立平衡。打印请用分盘 3MF 或单件 STL。', "", "转角单位为度，可另存为 JSON 供 --pose 使用。",
+              "", "```json", json.dumps(pose["angles_deg"], indent=2), "```", "",
+              "## 姿态保持", "",
+              "以密度 1.24 g/cm³ 的实心打印件估算。保持下游零件原始相对姿态，取重力方向最不利时的力矩。"
+              "未计入五金、配重、填充差异或其他关节摆动，实际松紧、磨损和强度须试印。", "",
+              "| 关节 | 下游实心质量 g | 估算力矩 N·mm | 输入实测值 N·mm | 实测 / 估算 |", "|---|---|---|---|---|"]
+    for m in report["motion"]:
+        h = m["holding"]
+        values = [h["solid_mass_g"], h["gravity_bound_nmm"], h["measured_nmm"], h["ratio"]]
+        lines.append(f'| {m["child"]} | ' + " | ".join("未测" if v is None else f"{v:g}" for v in values) + " |")
+    lines += ["", "在试件转轴外已知距离处施加垂直于力臂的力，记录刚开始滑动时的力（N）乘距离（mm）。"
+              "在 plan.json 的 holding_nmm 按转动零件名填入实测值后重跑。球关节取多方向中的较小值。"
+              "比值小于 1 时，按该估算有下垂风险。更高的比值也不能保证长期保持姿势。",
+              "", "## 试配与支撑", "",
+              "按原尺寸试印，清理残料后先干装。球窝开槽必须贯通，弹性衬片按试配结果选用。"
+              "膝轴逐步调紧，确认两侧仍可转动。活动面禁胶。小件和五金请远离儿童。"]
+    for name, entry in report["orientations"].items():
+        choice = entry["selected"]
+        if report["print_rotations_deg"].get(name) != choice["rotation_deg"]:
+            lines.append(f"- {name} 使用自定朝向，请在切片软件重新检查贴床、重心和悬垂。")
+        elif not choice["center_supported"] or choice["bed_contact_mm2"] < 1:
+            lines.append(f'- {name} 推荐朝向平面贴床约 {choice["bed_contact_mm2"]:g} mm²，'
+                         "底面支撑不足，请调整朝向或补足支撑并检查首层。")
+    for item in report.get("fallback", []):
+        lines.append(f'- {item["child"]} 回退至固定连接，原因为 {item["reason"]}。')
+    for item in report.get("skipped", []):
+        lines.append(f'- 跳过 {item["landmark"]}，原因见 motion_report.json。')
+    return "\n".join(lines) + "\n"
+
+
+def write_motion(assembly, report, out):
+    from articulated_preview import render
+    (out / "motion_report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False,
+                                                        allow_nan=False) + "\n", encoding="utf-8")
+    (out / "motion.md").write_text(guide(report), encoding="utf-8")
+    save_pose(assembly, report["pose"], out / "pose.glb")
+    render(assembly, report, out)

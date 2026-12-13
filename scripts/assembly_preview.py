@@ -22,7 +22,7 @@ def exploded(assembly, colors, *, assembled=False, view=(0.44, -0.85, 0.29)):
     """Render original triangles back to front. This overview does not affect exports."""
     bounds = np.array([m.bounding_box() for m in assembly.parts.values()])
     span = np.max(bounds[:, 3:].max(0) - bounds[:, :3].min(0))
-    shifts = {"body": np.zeros(3)}
+    shifts = {name: np.zeros(3) for name in assembly.parts}
     for cut in assembly.cuts:
         gap = max(0.14 * span, 3.8 * max(j["depth_mm"] for j in cut["joints"]))
         delta = (0 if assembled else gap) * np.array(cut["normal"])

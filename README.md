@@ -11,6 +11,7 @@
 ## 核心特性 / Highlights
 
 - **全模态智能路由（Input Router）**：自动识别纸面手绘草图、2D 彩图/概念图、四视图设定稿、现成 `.glb/.stl/.obj` 或纯文字描述，精准切入对应阶段，不浪费算力与时间。
+- **[可动关节 V3.0](./references/articulation.md)** 把合适的颈部改成四瓣球窝，双膝改成 M2 铰链，腰部可选球关节。可生成试配块、测算各轴活动范围、检查组合姿势并记录实测保持力矩。
 - **[自动分件与固定装配 V2.0](./references/assembly.md)** 从站姿人形整模寻找腰、颈、腕和可选膝部切面，选择接头和打印朝向。支持预览、修改、导出 STL 与分盘 3MF，并保留 V1 手动方案。
 - **物理打印踩坑沉淀的 3 道硬门禁（QA Gates）**：
   - **Gate-1（`anatomy-qa` 解剖显微镜）**：在进入 3D 重建前自动生成 `2.5×` 头雕 / 左手 / 右手 / 双脚特写质检表，根治 AI 常见“五根等长手指 / 缺对生大拇指 / 左右侧视朝向反”问题；
@@ -29,6 +30,8 @@ code-to-print/
 ├── pyproject.toml                              # Python 3.11 几何与图像处理依赖（uv 管理）
 ├── package.json                                # Three.js 本地渲染依赖（零外部硬编码）
 ├── references/
+│   ├── articulation.md                         # V3 活动关节、运动检查与试印
+│   ├── assembly.md                             # V1 手工及 V2 自动固定装配
 │   ├── prompts_library.md                      # 雕塑灰模 / 四视图 / 局部修手 工业提示词库
 │   ├── engine_routing.md                       # 外部 Chrome MCP (ChatGPT + 混元3D V3.6) 路由手册
 │   ├── slicer_profiles_bambu.md                # Bambu Lab A1 细手指防瑕疵切片与支撑涂画实战指南
@@ -40,6 +43,7 @@ code-to-print/
 │   └── bambu_a1_figurine_02mm_process.json     # Bambu Studio 可导入预设（0.2mm 喷嘴）
 └── scripts/
     ├── prep_and_split.py                       # 手绘去噪 clean / 连通域四视图 split / 2.5× 解剖质检 anatomy-qa
+    ├── split_for_print.py                      # 分件、关节和分盘 3MF
     ├── master_for_print.py                     # 翻正/修模/布尔底座/DFM报告/质检表/视频GLB导出
     ├── synth_showcase_audio.mjs                # 48kHz 立体声极简展馆氛围配乐 + 帧同步时间轴
     └── render_model_showcase.mjs               # Three.js WebGL2 + Headless Chrome Metal GPU 双画幅渲染器
@@ -51,7 +55,7 @@ code-to-print/
 
 ```bash
 # 1. 克隆到 Antigravity 全局 Skills 目录
-git clone https://github.com/latent-cartographer/code-to-print.git \
+git clone --branch feat/assembly-v3 https://github.com/latent-cartographer/code-to-print.git \
   ~/.gemini/config/skills/code-to-print
 
 # 2. 初始化独立 Python 与 Node 依赖（仅需执行一次）
@@ -113,6 +117,21 @@ node "$SKILL/scripts/render_model_showcase.mjs" \
 ---
 
 ## 可选的 Stage 4.5 分件与装配
+
+### 可动模型
+
+在仓库根目录运行以下命令。整模使用定尺后的单实体 STL，毫米制、Z 轴朝上。分件前先看 `motion_preview.png` 和 `motion.md`，确认各处的转轴、跳过或保留固定的部位及贴床风险。输出目录须为新路径。
+
+```bash
+uv run python scripts/split_for_print.py --joint-test ball --out-dir fit-neck
+uv run python scripts/split_for_print.py --joint-test hinge --out-dir fit-knee
+uv run python scripts/split_for_print.py outputs/figure.stl --articulate --step-deg 1 --preview --out-dir review
+uv run python scripts/split_for_print.py outputs/figure.stl --plan review/plan.json --out-dir articulated
+```
+
+腰部默认固定，需要活动腰时在预览命令加 `--waist-ball`，试配用 `--joint-test waist`。可直接在 Stage 4 使用 `--assembly-articulate`。分盘 3MF 不含螺钉等外购件或支撑。`pose.glb` 用于查看静态姿势。活动范围为离散几何检查结果，能否保持姿势需用同材质试印件验证。尺寸、公差、五金和自定义姿势见[活动关节指南](./references/articulation.md)。
+
+### 固定模型
 
 在仓库根目录用内置试配块验证四种接头。保持 100% 比例，先检查切片中的孔口，再决定是否调整间隙。
 
