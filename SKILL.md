@@ -8,7 +8,8 @@ description: >-
   into a printable figure/prop/part for FDM 3D printing (especially Bambu Lab A1) and render a
   studio turntable showcase video of the model. Also use for splitting a figurine into
   printable parts, planning seams and print orientations, and fitting fixed pegs, dowels,
-  magnets, movable ball joints and hinges. Includes joint fit coupons and collision checks.
+  magnets, movable ball joints, swivels and hinges. Compare joint designs for a model or printer,
+  check collisions and generate matching fit coupons.
 ---
 
 # Code-to-Print · 全模态 3D 打印与纯模展示片工作流
@@ -93,7 +94,9 @@ uv run --project ~/.gemini/config/skills/code-to-print python \
 
 ### Stage 4.5 · 分件与装配（按需）
 
-**活动关节 V3.0**。用户需要可动、摆姿或持姿时，按[活动关节指南](./references/articulation.md)处理。先运行 `scripts/split_for_print.py INPUT.stl --articulate --preview --out-dir REVIEW`，检查关节剖面、活动范围和回退原因，再以 `--plan REVIEW/plan.json` 导出。腰部默认固定，需要时加 `--waist-ball`。附对应试件、五金清单和支撑提示。明确区分数字碰撞检查、估算重力矩和实物保持力矩。
+**自适应选型 V4.0**。需要自动比较接头或按打印条件选择可动结构时，按[选型说明](./references/adaptive.md)运行 `scripts/split_for_print.py INPUT.stl --adaptive --preview --out-dir REVIEW`。检查 `selection.html` 的候选、跳过项和失败原因。根据用户约束传 `--preferences` 重算，去掉 `--preview` 并使用新目录导出。复核整模运动与首层，附选型依据和匹配的试配盘。承重分只做比较，记录实测来源，不承诺实物持姿。
+
+**活动关节 V3.0**。需要按既定规则分配颈球和膝铰链时，按[活动关节指南](./references/articulation.md)处理。先运行 `scripts/split_for_print.py INPUT.stl --articulate --preview --out-dir REVIEW`，检查关节剖面、活动范围和回退原因，再以 `--plan REVIEW/plan.json` 导出。腰部默认固定，需要时加 `--waist-ball`。附对应试件、五金清单和支撑提示。明确区分数字碰撞检查、估算重力矩和实物保持力矩。
 
 **固定装配 V2.0**。用户要求固定分件或装配时，按 [装配指南](./references/assembly.md) 对定尺后的单实体毫米制 Z-up STL 操作。站姿人形用 `scripts/split_for_print.py INPUT.stl --auto --out-dir NEW_DIR`，先看方案可加 `--preview`。按需选膝部或磁吸。检查合模图、跳过部位、贴床和接头剖面。自定义切面或非人形使用 `--plan`。禁止对分件单独定尺。交付分件、装配说明和试配建议，说明未验证的支撑和实物公差。
 

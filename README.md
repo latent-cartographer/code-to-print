@@ -11,6 +11,7 @@
 ## 核心特性 / Highlights
 
 - **全模态智能路由（Input Router）**：自动识别纸面手绘草图、2D 彩图/概念图、四视图设定稿、现成 `.glb/.stl/.obj` 或纯文字描述，精准切入对应阶段，不浪费算力与时间。
+- **[自适应关节选型 V4.0](./references/adaptive.md)** 对同一部位构建球关节、防脱转轴、螺钉铰链和固定接头，检查实际装配、转动和打印条件，按偏好给出排名。附离线对照页、逐项淘汰原因和对应试配盘。
 - **[可动关节 V3.0](./references/articulation.md)** 把合适的颈部改成四瓣球窝，双膝改成 M2 铰链，腰部可选球关节。可生成试配块、测算各轴活动范围、检查组合姿势并记录实测保持力矩。
 - **[自动分件与固定装配 V2.0](./references/assembly.md)** 从站姿人形整模寻找腰、颈、腕和可选膝部切面，选择接头和打印朝向。支持预览、修改、导出 STL 与分盘 3MF，并保留 V1 手动方案。
 - **物理打印踩坑沉淀的 3 道硬门禁（QA Gates）**：
@@ -30,6 +31,7 @@ code-to-print/
 ├── pyproject.toml                              # Python 3.11 几何与图像处理依赖（uv 管理）
 ├── package.json                                # Three.js 本地渲染依赖（零外部硬编码）
 ├── references/
+│   ├── adaptive.md                             # V4 自动选型、偏好和评分解释
 │   ├── articulation.md                         # V3 活动关节、运动检查与试印
 │   ├── assembly.md                             # V1 手工及 V2 自动固定装配
 │   ├── prompts_library.md                      # 雕塑灰模 / 四视图 / 局部修手 工业提示词库
@@ -55,7 +57,7 @@ code-to-print/
 
 ```bash
 # 1. 克隆到 Antigravity 全局 Skills 目录
-git clone --branch feat/assembly-v3 https://github.com/latent-cartographer/code-to-print.git \
+git clone --branch feat/assembly-v4 https://github.com/latent-cartographer/code-to-print.git \
   ~/.gemini/config/skills/code-to-print
 
 # 2. 初始化独立 Python 与 Node 依赖（仅需执行一次）
@@ -118,7 +120,18 @@ node "$SKILL/scripts/render_model_showcase.mjs" \
 
 ## 可选的 Stage 4.5 分件与装配
 
-### 可动模型
+### 自动比较方案 · V4.0
+
+输入定尺后的单实体 STL，毫米制、Z 轴朝上。在项目根目录运行以下命令。使用新输出路径。
+
+```bash
+uv run python scripts/split_for_print.py figure.stl --adaptive --preview --out-dir review
+uv run python scripts/split_for_print.py figure.stl --adaptive --step-deg 1 --out-dir kit
+```
+
+先打开 `review/selection.html` 试调权重。若下载了偏好，在第二条命令加入 `--preferences preferences-v4.json` 重新选型。正式件前先看 `kit/motion.md` 和 `kit/fit/fit.md`，按需打印试配盘。全固定方案无活动试件。材料、喷嘴、五金限制、目标角度和实测力矩见[选型说明](./references/adaptive.md)。
+
+### 指定活动结构 · V3.0
 
 在仓库根目录运行以下命令。整模使用定尺后的单实体 STL，毫米制、Z 轴朝上。分件前先看 `motion_preview.png` 和 `motion.md`，确认各处的转轴、跳过或保留固定的部位及贴床风险。输出目录须为新路径。
 

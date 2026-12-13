@@ -843,6 +843,8 @@ def main() -> None:
     parser.add_argument("--no-auto-level", action="store_true", help="Disable automatic subtle Y-roll foot leveling")
     parser.add_argument("--no-copy-presets", action="store_true", help="Skip copying Bambu A1/X2D slicer presets")
     assembly_mode = parser.add_mutually_exclusive_group()
+    assembly_mode.add_argument("--assembly-adaptive", action="store_true",
+                               help="Choose joints using the V4 balanced profile")
     assembly_mode.add_argument("--assembly-articulate", action="store_true",
                                help="Plan and verify articulated joints after mastering")
     assembly_mode.add_argument("--assembly-auto", action="store_true",
@@ -851,7 +853,7 @@ def main() -> None:
                                help="Also split the final millimetre figure STL using a fixed or articulated plan")
     args = parser.parse_args()
     if (args.assembly_plan and not args.assembly_plan.is_file()) or (
-            (args.assembly_auto or args.assembly_articulate or args.assembly_plan) and (args.out_dir / "assembly").exists()):
+            (args.assembly_auto or args.assembly_adaptive or args.assembly_articulate or args.assembly_plan) and (args.out_dir / "assembly").exists()):
         parser.error("check plan path and choose an output path with no assembly/ yet")
 
     spec = dict(DEFAULT_SPEC)
@@ -899,11 +901,12 @@ def main() -> None:
         copy_presets=not args.no_copy_presets,
     )
     export_video_glbs(figure_mesh, base_mesh, spec, model_name, args.out_dir)
-    if args.assembly_plan or args.assembly_auto or args.assembly_articulate:
+    if args.assembly_plan or args.assembly_auto or args.assembly_adaptive or args.assembly_articulate:
         from split_for_print import run
         try:
             run(files["figure_stl"], args.assembly_plan, args.out_dir / "assembly",
-                spec["printer"]["build_volume_mm"], auto=args.assembly_auto, articulate=args.assembly_articulate)
+                spec["printer"]["build_volume_mm"], auto=args.assembly_auto, articulate=args.assembly_articulate,
+                adaptive=args.assembly_adaptive)
         except (ValueError, OSError, RuntimeError) as err:
             parser.error(f"assembly failed (whole figure retained): {err}")
     print("[done] Code-to-Print 3D mastering complete!")

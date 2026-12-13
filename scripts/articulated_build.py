@@ -1,4 +1,4 @@
-"""V3 plans can mix stationary locators with single-pivot ball and hinge cuts."""
+"""V3/V4 mixed fixed and moving connections in a common coordinate system."""
 from __future__ import annotations
 
 from copy import deepcopy
@@ -61,7 +61,10 @@ def moving_cut(assembly, cut, wall):
     reserved = assembly.guards.get(parent, [])
     for old in reserved:
         require(volume(old ^ cap) <= EPS, "moving cut crosses a previous joint")
-    make = make_hinge if kind == "hinge" else make_ball
+    if kind == "swivel":
+        from articulated_swivel import make_swivel as make
+    else:
+        make = make_hinge if kind == "hinge" else make_ball
     new_base, new_cap, info = make(base, cap, pose, dict(options, min_wall_mm=wall))
     # Reserve the pivot neighbourhood on both sides. Even a later fixed
     # socket must not cut through a moving surface or a hardware seat.
@@ -83,7 +86,7 @@ def moving_cut(assembly, cut, wall):
 
 def pivot_cut(cut, kind, options=None):
     result = deepcopy(cut)
-    location = np.array(cut["origin_mm"])
+    location = np.array(cut["origin_mm"], dtype=float)
     if kind == "ball" and len(cut["joints"]) == 1:
         location += frame(cut)[:, :2] @ np.array(cut["joints"][0].get("offset_mm", [0., 0.]))
     if kind == "hinge":
@@ -163,9 +166,11 @@ def automatic(source, bed, *, regions, wall, magnetic, waist_ball):
 
 
 def build_motion(source, plan, bed):
-    keys(plan, ["version", "cuts"], ["expected_size_mm", "min_wall_mm", "print_rotations_deg",
-                                      "source_sha256", "step_deg", "holding_nmm"])
-    require(type(plan["version"]) is int and plan["version"] == 3, "expected a V3 motion plan")
+    v4 = plan.get("version") == 4
+    optional = ["expected_size_mm", "min_wall_mm", "print_rotations_deg",
+                "source_sha256", "step_deg", "holding_nmm"]
+    keys(plan, ["version", "cuts"], optional + (["density_g_cm3"] if v4 else []))
+    require(type(plan["version"]) is int and plan["version"] in (3, 4), "expected a V3 or V4 plan")
     require(isinstance(plan["cuts"], list) and plan["cuts"], "empty motion plan")
     check_part(source, "source")
     if "expected_size_mm" in plan:
@@ -178,13 +183,14 @@ def build_motion(source, plan, bed):
         try:
             a.cut_frame(cut)
             require(all(isinstance(j, dict) for j in cut["joints"]), "invalid joint entry")
+            require(v4 or all(j.get("type") != "swivel" for j in cut["joints"]), "swivel requires V4")
             if any(j.get("type") in LIMITS for j in cut["joints"] if isinstance(j.get("type"), str)):
                 moving_cut(a, cut, wall)
             else:
                 a.split(cut, wall)
         except ValueError as err:
             raise ValueError(f"cut {index}: {err}") from err
-    require(any(c["joints"][0]["type"] in LIMITS for c in a.cuts), "V3 plan requires a moving joint")
+    require(v4 or any(c["joints"][0]["type"] in LIMITS for c in a.cuts), "V3 plan requires a moving joint")
     rotations, advice = recommend(a, bed)
     if "print_rotations_deg" not in plan:
         plan["print_rotations_deg"] = rotations
@@ -193,12 +199,12 @@ def build_motion(source, plan, bed):
 
 def coupon(kind):
     require(kind in (*LIMITS, "waist"), "unknown coupon")
-    width = {"ball": 13, "hinge": 12, "waist": 18}[kind]
+    width = {"ball": 13, "hinge": 12, "waist": 18, "swivel": 14}[kind]
     size = [width, width, 44]
     options = {}
     if kind == "waist":
         kind, options = "ball", {"diameter_mm": 10}
-    plan = dict(version=3, expected_size_mm=size, min_wall_mm=1.2,
+    plan = dict(version=4 if kind == "swivel" else 3, expected_size_mm=size, min_wall_mm=1.2,
                 cuts=[dict(parent="body", child="tip", origin_mm=[0., 0., 0.], normal=[0, 0, 1],
                            x_axis=[1, 0, 0], joints=[dict(type=kind, options=options)])])
     return size, plan

@@ -7,10 +7,12 @@ import math
 import numpy as np
 import trimesh as tm
 
-from assembly_geometry import EPS, frame, number, require, volume
+from assembly_geometry import EPS, frame, number, positive, require, volume
 
 # Each bound is a test horizon, not a guaranteed mechanical stop.
-LIMITS = {"hinge": {"X": (-105., 105.)}, "ball": {"X": (-36., 36.), "Y": (-36., 36.), "Z": (-90., 90.)}}
+LIMITS = {"hinge": {"X": (-105., 105.)},
+          "ball": {"X": (-36., 36.), "Y": (-36., 36.), "Z": (-90., 90.)},
+          "swivel": {"Z": (-90., 90.)}}
 DENSITY_G_CM3 = 1.24  # illustrative solid polymer, change for actual material/infill
 
 
@@ -64,14 +66,14 @@ def descendants(cuts, root):
     return names
 
 
-def mass_center(parts):
+def mass_center(parts, density=DENSITY_G_CM3):
     total, moment = 0., np.zeros(3)
     for solid in parts:
         buf = solid.to_mesh64()
         mesh = tm.Trimesh(buf.vert_properties[:, :3], buf.tri_verts, process=False)
         total += mesh.volume
         moment += mesh.volume * mesh.center_mass
-    return total * DENSITY_G_CM3 / 1000, moment / total
+    return total * density / 1000, moment / total
 
 
 def turn(center, axis, deg):
@@ -108,43 +110,67 @@ def sweep(shapes, moving, kind, center, label, axis, step):
                 test_horizon_deg=[lo, hi], samples=samples, first_blocked=stops)
 
 
-def analyze(assembly, step=3., holding=None):
-    """Sweep all descendants of each pivot against everything else at rest."""
+def _validate_sweep(step, density):
     require(1 <= number(step, "step_deg") <= 5, "step_deg must be between 1 and 5")
+    positive(density, "density_g_cm3")
+
+
+def _analyze_joint(assembly, cut, shapes, owners, step, density, holding):
+    joint = cut["joints"][0]
+    kind, child = joint["type"], cut["child"]
+    names = descendants(assembly.cuts, child)
+    moving = [name for name, owner in owners.items() if owner in names]
+    basis = frame(cut)
+    axes = {label: basis[:, "XYZ".index(label)] for label in LIMITS[kind]}
+    center = np.array(joint["center_mm"])
+    mass, com = mass_center([assembly.parts[n] for n in moving if n in assembly.parts], density)
+    lever = com - center
+    weight = float(mass) * .00980665
+    # A ball supports the full gravity moment. A one-axis pivot resists
+    # only its component along the free axis. Exclude purchased hardware.
+    neutral = np.cross(lever, [0., 0., -weight])
+    if len(axes) == 1:
+        axis = next(iter(axes.values()))
+        neutral_gravity = abs(float(neutral @ axis))
+        lever = np.cross(axis, lever)
+    else:
+        neutral_gravity = float(np.linalg.norm(neutral))
+    gravity = weight * float(np.linalg.norm(lever))
+    torque = dict(density_g_cm3=density, solid_mass_g=round(float(mass), 4),
+                  gravity_bound_nmm=round(gravity, 5), neutral_gravity_nmm=round(neutral_gravity, 5),
+                  measured_nmm=None, ratio=None)
+    if child in holding:
+        measured = number(holding[child], "holding_nmm")
+        require(measured >= 0, "negative holding torque")
+        torque.update(measured_nmm=measured, ratio=round(measured/gravity, 4) if gravity > 1e-9 else None)
+    ranges = [sweep(shapes, moving, kind, center, label, axis, step) for label, axis in axes.items()]
+    require(any(a["max_deg"] > a["min_deg"] for a in ranges), f"{child} blocked at first motion step")
+    return dict(parent=cut["parent"], child=child, type=kind, moving=moving,
+                center_mm=center.tolist(), axes=ranges, holding=torque)
+
+
+def analyze_joint(assembly, child, step=3., density=DENSITY_G_CM3):
+    """Sweep one pivot. The caller must already have checked neutral overlaps."""
+    _validate_sweep(step, density)
+    cut = next((c for c in assembly.cuts if c["child"] == child), None)
+    require(cut is not None and cut["joints"][0]["type"] in LIMITS, f"{child}: unknown movable joint")
+    shapes, owners = scene_parts(assembly)
+    return _analyze_joint(assembly, cut, shapes, owners, step, density, {})
+
+
+def analyze(assembly, step=3., holding=None, *, density=DENSITY_G_CM3, allow_fixed=False):
+    """Sweep all descendants of each pivot against everything else at rest."""
+    _validate_sweep(step, density)
+    require(isinstance(allow_fixed, bool), "allow_fixed must be a boolean")
     shapes, owners = scene_parts(assembly)
     neutral = neutral_check(shapes)
     motion = []
     holding = {} if holding is None else holding
     require(isinstance(holding, dict), "holding_nmm must be a mapping from child to measured N mm")
     for cut in assembly.cuts:
-        joint = cut["joints"][0]
-        kind = joint["type"]
-        if kind not in LIMITS:
-            continue
-        child = cut["child"]
-        names = descendants(assembly.cuts, child)
-        moving = [name for name, owner in owners.items() if owner in names]
-        axes = frame(cut)
-        center = np.array(joint["center_mm"])
-        mass, com = mass_center([assembly.parts[n] for n in moving if n in assembly.parts])
-        lever = com-center
-        if kind == "hinge":
-            lever = np.cross(axes[:, 0], lever)
-        # Worst gravity direction for this rigid group, excluding purchased
-        # hardware. Not a measured breakaway torque, nor a strength prediction.
-        gravity = float(mass * .00980665 * np.linalg.norm(lever))
-        torque = dict(density_g_cm3=DENSITY_G_CM3, solid_mass_g=round(float(mass), 4),
-                      gravity_bound_nmm=round(gravity, 5), measured_nmm=None, ratio=None)
-        if child in holding:
-            measured = number(holding[child], "holding_nmm")
-            require(measured >= 0, "negative holding torque")
-            torque.update(measured_nmm=measured, ratio=round(measured/gravity, 4) if gravity > 1e-9 else None)
-        ranges = [sweep(shapes, moving, kind, center, label, axes[:, i], step)
-                  for i, label in enumerate(LIMITS[kind])]
-        require(any(a["max_deg"] > a["min_deg"] for a in ranges), f"{child} blocked at first motion step")
-        motion.append(dict(parent=cut["parent"], child=child, type=kind, moving=moving,
-                           center_mm=center.tolist(), axes=ranges, holding=torque))
-    require(motion, "no movable joint was built")
+        if cut["joints"][0]["type"] in LIMITS:
+            motion.append(_analyze_joint(assembly, cut, shapes, owners, step, density, holding))
+    require(motion or allow_fixed, "no movable joint was built")
     require(holding.keys() <= {m["child"] for m in motion}, "unknown measured joint")
     return dict(motion=motion, neutral=neutral, step_deg=step,
                 samples=sum(a["samples"] for m in motion for a in m["axes"]))
@@ -201,7 +227,8 @@ def preview_pose(assembly, report):
             limit = lo
         target = {"head": 32, "torso": 15, "shin_neg_x": 50, "shin_pos_x": 18}.get(name, 36)
         angles[name] = {axis["label"]: math.copysign(min(target, abs(limit)*.65), limit)}
-        if name == "head" and axis["label"] == "Z" and joint["axes"][0]["max_deg"] >= 10:
+        if (name == "head" and axis["label"] == "Z"
+                and any(a["label"] == "X" and a["max_deg"] >= 10 for a in joint["axes"])):
             angles[name]["X"] = 8
     for _ in range(5):
         try:

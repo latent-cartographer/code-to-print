@@ -135,7 +135,7 @@ def variants(source, choices, height):
         yield hit
 
 
-def propose(source, bed, *, regions=DEFAULT, wall=1.2, magnetic=False):
+def propose(source, bed, *, regions=DEFAULT, wall=1.2, magnetic=False, allow_empty=False):
     from assembly_orientation import recommend
     check_part(source, "source")
     wall = positive(wall, "min_wall_mm")
@@ -190,6 +190,8 @@ def propose(source, bed, *, regions=DEFAULT, wall=1.2, magnetic=False):
         if not accepted:
             report["skipped"].append(dict(landmark=name, candidates=len(candidates),
                                           reasons=list(reasons) or ["no distinct local valley"]))
+    if not plan["cuts"] and allow_empty:
+        return assembly, plan, report
     require(plan["cuts"], "no reliable, printable landmarks found; use a manual --plan")
     plan["print_rotations_deg"], report["orientations"] = recommend(assembly, bed)
     return assembly, plan, report

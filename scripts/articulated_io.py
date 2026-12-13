@@ -1,4 +1,4 @@
-"""Bind a V3 plan to its source, check its motion, and write inspection material."""
+"""Bind a V3 or V4 plan to its source, check its motion, and write inspection material."""
 from __future__ import annotations
 
 import json
@@ -9,34 +9,49 @@ from articulated_motion import analyze, check_pose, preview_pose, save_pose
 from assembly_geometry import require
 
 
-def prepare(solid, source_hash, bed, plan, regions, wall, magnetic, waist_ball, step, pose_path):
-    if plan is None:
+def prepare(solid, source_hash, bed, plan, regions, wall, magnetic, waist_ball, step, pose_path,
+            *, adaptive=False, profile=None, preferences=None, baseline=None):
+    if step is None:
+        step = plan.get("step_deg", 3.) if plan else 3.
+    if adaptive:
+        from adaptive_planner import plan_adaptive
+        assembly, plan, data, report = plan_adaptive(
+            solid, bed, regions=regions, wall=wall, magnetic=magnetic, step=step,
+            profile=profile, preferences=preferences, baseline=baseline)
+        data["selection"].update(source_sha256=source_hash, build_volume_mm=bed)
+    elif plan is None:
         assembly, plan, data = automatic(solid, bed, regions=regions, wall=wall,
                                           magnetic=magnetic, waist_ball=waist_ball)
     else:
         require(plan.get("source_sha256", source_hash) == source_hash, "source_sha256 mismatch")
         assembly, plan, data = build_motion(solid, plan, bed)
-    step = plan.get("step_deg", 3.) if step is None else step
     plan.update(source_sha256=source_hash, step_deg=step)
-    report = analyze(assembly, step, plan.get("holding_nmm"))
+    if not adaptive:
+        report = analyze(assembly, step, plan.get("holding_nmm"), density=plan.get("density_g_cm3", 1.24),
+                         allow_fixed=plan["version"] == 4)
     if pose_path is None:
         pose = preview_pose(assembly, report)
     else:
         angles = json.loads(Path(pose_path).read_text(encoding="utf-8"))
         pose = check_pose(assembly, report, angles)
-    report.update(version=3, source_sha256=source_hash, build_volume_mm=bed, pose=pose,
-                  cuts=assembly.cuts, print_rotations_deg=plan["print_rotations_deg"], **data)
+    report.update(version=plan["version"], density_g_cm3=plan.get("density_g_cm3", 1.24),
+                  source_sha256=source_hash, build_volume_mm=bed, pose=pose, cuts=assembly.cuts,
+                  print_rotations_deg=plan["print_rotations_deg"], **data)
     return assembly, plan, report
 
 
 def guide(report):
     neutral, pose = report["neutral"], report["pose"]
     lines = ["# 活动关节检查", "",
-             f'原位检查 {neutral["objects"]} 个物体、{neutral["pairs"]} 对，含金属件和摩擦垫。'
+             f'原位检查 {neutral["objects"]} 个物体、{neutral["pairs"]} 对，包含所用铰链的五金和垫片。'
              f'单轴步长 {report["step_deg"]:g}°，合计 {report["samples"]} 次采样（含原位与首次碰撞）。',
              "下表为其余关节静止时，从原位连续通过的采样点。到达扫描边界仍未碰撞的方向以 * 标明。"
              "角度按切面局部坐标系定义，采样间可能有遗漏。", "",
              "| 转动零件 | 局部轴 | 通过范围 | 首次相交的角度和零件 |", "|---|---|---|---|"]
+    if "selection" in report:
+        lines[2:2] = ["选型的逐项比较和淘汰原因见 selection.md。此处报告最终整模复核值。", ""]
+    if not report["motion"]:
+        lines[2:2] = ["本方案全部采用固定连接，无活动范围或持姿力矩数据。", ""]
     for m in report["motion"]:
         for axis in m["axes"]:
             bounds = []
@@ -49,19 +64,27 @@ def guide(report):
               '未检查站立平衡。打印请用分盘 3MF 或单件 STL。', "", "转角单位为度，可另存为 JSON 供 --pose 使用。",
               "", "```json", json.dumps(pose["angles_deg"], indent=2), "```", "",
               "## 姿态保持", "",
-              "以密度 1.24 g/cm³ 的实心打印件估算。保持下游零件原始相对姿态，取重力方向最不利时的力矩。"
+              f'以密度 {report["density_g_cm3"]:g} g/cm³ 的实心打印件估算。'
+              "保持下游零件原始相对姿态，取重力方向最不利时的力矩。"
               "未计入五金、配重、填充差异或其他关节摆动，实际松紧、磨损和强度须试印。", "",
-              "| 关节 | 下游实心质量 g | 估算力矩 N·mm | 输入实测值 N·mm | 实测 / 估算 |", "|---|---|---|---|---|"]
+              "| 关节 | 下游实心质量 g | 原姿 N·mm | 最不利方向 N·mm | 输入实测值 N·mm | 实测 / 最不利 |",
+              "|---|---|---|---|---|---|"]
     for m in report["motion"]:
         h = m["holding"]
-        values = [h["solid_mass_g"], h["gravity_bound_nmm"], h["measured_nmm"], h["ratio"]]
+        values = [h["solid_mass_g"], h["neutral_gravity_nmm"], h["gravity_bound_nmm"], h["measured_nmm"], h["ratio"]]
         lines.append(f'| {m["child"]} | ' + " | ".join("未测" if v is None else f"{v:g}" for v in values) + " |")
     lines += ["", "在试件转轴外已知距离处施加垂直于力臂的力，记录刚开始滑动时的力（N）乘距离（mm）。"
-              "在 plan.json 的 holding_nmm 按转动零件名填入实测值后重跑。球关节取多方向中的较小值。"
+              "回放时在 plan.json 的 holding_nmm 按转动零件名填入实测值。重新选型时偏好文件还要分候选 ID。"
+              "球关节取多方向中的较小值。"
               "比值小于 1 时，按该估算有下垂风险。更高的比值也不能保证长期保持姿势。",
               "", "## 试配与支撑", "",
-              "按原尺寸试印，清理残料后先干装。球窝开槽必须贯通，弹性衬片按试配结果选用。"
-              "膝轴逐步调紧，确认两侧仍可转动。活动面禁胶。小件和五金请远离儿童。"]
+              "按原尺寸试印，清理残料后先干装。活动面禁胶。小件和五金请远离儿童。"]
+    kinds = {m["type"] for m in report["motion"]}
+    if kinds.intersection({"ball", "swivel"}):
+        lines.append("检查球窝或转轴开槽是否贯通，压合时出现发白或开裂应停止。")
+    if "hinge" in kinds:
+        lines.append("铰链逐步调紧，确认能保持姿势且仍可转动。")
+    lines.append("")
     for name, entry in report["orientations"].items():
         choice = entry["selected"]
         if report["print_rotations_deg"].get(name) != choice["rotation_deg"]:
@@ -83,3 +106,10 @@ def write_motion(assembly, report, out):
     (out / "motion.md").write_text(guide(report), encoding="utf-8")
     save_pose(assembly, report["pose"], out / "pose.glb")
     render(assembly, report, out)
+    if "selection" in report:
+        from adaptive_report import render_selection
+        (out / "selection.json").write_text(json.dumps(report["selection"], ensure_ascii=False, indent=2,
+                                                       allow_nan=False) + "\n", encoding="utf-8")
+        render_selection(assembly, report, out)
+        from adaptive_viewer import write_viewer
+        write_viewer(report, out)
