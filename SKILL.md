@@ -1,9 +1,9 @@
 ---
 name: code-to-print
 description: >-
-  End-to-end 3D printing production pipeline converting hand-drawn sketches, 2D concept art,
-  orthographic turnarounds, text descriptions, or existing 3D meshes into print-ready Bambu Lab
-  .3mf/.stl models with precision slicer/support profiles AND dual-aspect (16:9 + 9:16) pure 3D
+  Code-to-Print 4.1 workflow converting hand-drawn sketches, 2D concept art,
+  orthographic turnarounds, text descriptions, or existing 3D meshes into checked candidate Bambu Lab
+  .3mf/.stl models with precision slicer/support profiles and optional dual-aspect (16:9 + 9:16) pure 3D
   model showcase videos. Use whenever the user wants to turn an image, sketch, concept, or 3D file
   into a printable figure/prop/part for FDM 3D printing (especially Bambu Lab A1) and render a
   studio turntable showcase video of the model. Also use for splitting a figurine into
@@ -12,31 +12,40 @@ description: >-
   check collisions and generate matching fit coupons.
 ---
 
-# Code-to-Print · 全模态 3D 打印与纯模展示片工作流
+# Code-to-Print V4.1 · 3D 打印与展示
 
-将任意输入（手绘草图、2D 概念图/彩图、已有四视图、现成 3D 文件或纯文字描述）通过**带硬质检门禁的工程化流水线**，稳定交付：
-1. **可直接上机切片的高成功率 3D 模型包**（水密 `.3mf`/`.stl` + 定制布尔脚槽底座 + 拓竹 A1 精准切片支撑配置 + DFM 体检表与支撑涂画图）；
-2. **横竖双画幅（`16:9` + `9:16`）纯模型整体效果展示视频**（聚焦雕塑本体展台光影与细节特写，**非流程讲解 PPT 视频**）。
+只执行用户需要的任务。已有原始模型时直接走母版，保留上游来源信息。按需选择外观摆件、固定装配、可动装配和视频。先确定支撑工况、目标尺寸、打印机、喷嘴、材料、所需动作与可否使用五金。已有规格可回答的问题直接用现有记录。渲染、几何通过和实际切片都无法证明实物合格。
 
-> **全局依赖路径约定**：所有脚本均位于本 Skill 目录 `SKILL_DIR=~/.gemini/config/skills/code-to-print`；Python 脚本统一用 `uv run --project "$SKILL_DIR" python "$SKILL_DIR/scripts/..."` 执行，Node 渲染脚本直接从本 Skill 的 `node_modules/three` 加载，可在任意工作区零配置调用。
+从本次读取的 SKILL.md 文件路径取得根目录，不使用其他同名副本。把 SKILL_FILE 设成该文件绝对路径后运行
 
----
+```sh
+SKILL_DIR="$(cd -P "$(dirname "$SKILL_FILE")" && pwd)"
+"$SKILL_DIR/ctp" doctor
+```
+
+检查路径、版本 4.1.0、提交、功能和依赖。常用入口见 [V4.1 实操与验收](references/workflow41.md)。完整工作流运行示例
+
+```sh
+"$SKILL_DIR/ctp" run model.glb --spec print_spec.json --goals appearance fixed motion video --studio "$STUDIO" --out-dir new_kit
+```
+
+只列需要的目标。没有切片器则省略 --studio，报告保留待切片。要求真实切片时不能把仅生成模型的任务记成通过。不要连接打印机、发送打印任务或自动上传本地模型。完整包通过检查后用 ctp verify 核实，再用 ctp zip 归档。每盘以 release.json 和 comparison.json 为最终记录，母版报告保留出件时状态。
 
 ## 0. 输入路由器（Input Router）
 
-先判断用户提供的素材类型，确定进入阶段：
+先判断用户提供的素材类型，确定进入阶段。
 
 | 输入类型 | 起始阶段 | 跳过阶段 | 特别处理 |
 | :--- | :--- | :--- | :--- |
 | **A. 纸面手绘图 / 拍照草图** | Stage 1 (`clean`) | 无 | 必须先去皱纸灰底噪 → 归一化纯白底 `1024×1024` |
 | **B. 2D 概念图 / 插画 / 彩图** | Stage 1 (灰模化) | 去纸噪 | 单色手涂需求必须先“去色雕线”转为浅灰 GK 雕塑白模 |
-| **C. 已有四视图拼图** | Stage 2 (`split`) | Stage 1 | 2D 连通域无损切分 + **必核左右朝向与混元槽位匹配** |
+| **C. 已有四视图拼图** | Stage 2 (`split`) | Stage 1 | 2D 连通域切分并记录缩放 + **必核左右朝向与混元槽位匹配** |
 | **D. 已有 3D 文件** (`.glb/.obj/.stl/.3mf`) | Stage 4 (精修) | Stage 1–3 | 直接进几何修复、DFM 体检、定制底座、切片预设与视频 |
 | **E. 纯文字描述** | Stage 1 (概念白模) | 去纸噪 | 先出正面浅灰雕塑主图确认造型，再出四视图 |
 
 ---
 
-## 1. 端到端 7 阶段执行规程
+## 1. 端到端 7 阶段执行规程（按任务选用）
 
 ### Stage 0 · 规格初始化（`print_spec.json`）
 在当前项目目录建立 `inputs/ turnaround/ raw_3d/ outputs/ video/`，基于 [print_spec.schema.json](./templates/print_spec.schema.json) 确认核心参数（未指定则采用括号内默认值）：
@@ -47,8 +56,8 @@ description: >-
 ### Stage 1 · 2D 预处理与雕塑灰模主视图
 1. 若为纸面手绘，先执行去噪清洗：
    ```bash
-   uv run --project ~/.gemini/config/skills/code-to-print python \
-     ~/.gemini/config/skills/code-to-print/scripts/prep_and_split.py clean \
+   uv run --project "$SKILL_DIR" python \
+     "$SKILL_DIR"/scripts/prep_and_split.py clean \
      inputs/sketch_raw.jpg -o inputs/sketch_clean_1024.png
    ```
    用 `read_file` 目视验收纯白背景与细线条完整性。
@@ -60,14 +69,14 @@ description: >-
 1. 基于主视图生成横向 16:9 正交四视图（正 / 侧 / 背 / 侧，统一站姿、无文字无阴影、脚底同基准线）。
 2. 自动连通域切分 + 等比缩放 + 统一基线对齐：
    ```bash
-   uv run --project ~/.gemini/config/skills/code-to-print python \
-     ~/.gemini/config/skills/code-to-print/scripts/prep_and_split.py split \
-     turnaround/sheet.png -o turnaround/
+   uv run --project "$SKILL_DIR" python \
+     "$SKILL_DIR"/scripts/prep_and_split.py split \
+     turnaround/sheet.png -o turnaround/split/
    ```
 3. **【硬门禁 Gate-1 · 严禁跳过】** 生成 `2.5×` 局部解剖质检拼图（左手、右手、面部、双脚）：
    ```bash
-   uv run --project ~/.gemini/config/skills/code-to-print python \
-     ~/.gemini/config/skills/code-to-print/scripts/prep_and_split.py anatomy-qa \
+   uv run --project "$SKILL_DIR" python \
+     "$SKILL_DIR"/scripts/prep_and_split.py anatomy-qa \
      turnaround/00_clay_hero.png -o turnaround/anatomy_qa_grid.png
    ```
    按 [qa_checklists.md](./references/qa_checklists.md) 用 `read_file` 逐项核对 `views_preview.png` 与 `anatomy_qa_grid.png`：
@@ -82,8 +91,8 @@ description: >-
 ### Stage 4 · 几何精修、定制底座与硬门禁 Gate-2（DFM 体检）
 运行 [master_for_print.py](./scripts/master_for_print.py)：
 ```bash
-uv run --project ~/.gemini/config/skills/code-to-print python \
-  ~/.gemini/config/skills/code-to-print/scripts/master_for_print.py \
+uv run --project "$SKILL_DIR" python \
+  "$SKILL_DIR"/scripts/master_for_print.py \
   raw_3d/model_raw.glb --out-dir outputs/ --height 180
 ```
 自动完成：
@@ -94,27 +103,25 @@ uv run --project ~/.gemini/config/skills/code-to-print python \
 
 ### Stage 4.5 · 分件与装配（按需）
 
-**自适应选型 V4.0**。需要自动比较接头或按打印条件选择可动结构时，按[选型说明](./references/adaptive.md)运行 `scripts/split_for_print.py INPUT.stl --adaptive --preview --out-dir REVIEW`。检查 `selection.html` 的候选、跳过项和失败原因。根据用户约束传 `--preferences` 重算，去掉 `--preview` 并使用新目录导出。复核整模运动与首层，附选型依据和匹配的试配盘。承重分只做比较，记录实测来源，不承诺实物持姿。
+**自适应选型 V4.1**。需要自动比较接头或按打印条件选择可动结构时，按[选型说明](./references/adaptive.md)运行 `scripts/split_for_print.py INPUT.stl --adaptive --preview --out-dir REVIEW`。检查 `selection.html` 的候选、跳过项和失败原因。根据用户约束传 `--preferences` 重算，去掉 `--preview` 并使用新目录导出。复核整模运动与首层，附选型依据和匹配的试配盘。承重分只做比较，记录实测来源，不承诺实物持姿。
 
 **活动关节 V3.0**。需要按既定规则分配颈球和膝铰链时，按[活动关节指南](./references/articulation.md)处理。先运行 `scripts/split_for_print.py INPUT.stl --articulate --preview --out-dir REVIEW`，检查关节剖面、活动范围和回退原因，再以 `--plan REVIEW/plan.json` 导出。腰部默认固定，需要时加 `--waist-ball`。附对应试件、五金清单和支撑提示。明确区分数字碰撞检查、估算重力矩和实物保持力矩。
 
 **固定装配 V2.0**。用户要求固定分件或装配时，按 [装配指南](./references/assembly.md) 对定尺后的单实体毫米制 Z-up STL 操作。站姿人形用 `scripts/split_for_print.py INPUT.stl --auto --out-dir NEW_DIR`，先看方案可加 `--preview`。按需选膝部或磁吸。检查合模图、跳过部位、贴床和接头剖面。自定义切面或非人形使用 `--plan`。禁止对分件单独定尺。交付分件、装配说明和试配建议，说明未验证的支撑和实物公差。
 
 ### Stage 5 · 异机切片精准交付包（Bambu Lab A1）
-因切片在另一台电脑执行，不依赖本机切片器 CLI，必须随交付物一并提供：
-1. 可直接在 Bambu Studio / OrcaSlicer 通过 `文件 → 导入 → 导入配置` 加载的工艺预设：[bambu_a1_figurine_04mm_process.json](./templates/bambu_a1_figurine_04mm_process.json)（以及 `0.2 mm` 精细版 [bambu_a1_figurine_02mm_process.json](./templates/bambu_a1_figurine_02mm_process.json)）；
-2. 参照 [slicer_profiles_bambu.md](./references/slicer_profiles_bambu.md) 为本次模型生成一份**针对性切片与支撑指引**（含推荐后仰倾角 `15°–25°`、悬空指尖手动点涂 Enforcer 位置、面部/胸徽 Blocker 位置、顶部 Z 距 `0.16 mm`、最小层时间 `≥ 8s` 与 `0.4 mm` Z-Hop）。
+真实切片使用统一入口提供的 Bambu Studio 适配器。无 CLI 时只交付匹配的工艺预设与待办。检查首层、支撑可拆性、孔口、平面接触和床界，工艺细节见 [切片说明](references/slicer_profiles_bambu.md)。可动件先打通用试片，再逐个验证与实际打印方向一致的局部试件。每次调整朝向、材料和参数都重新切片并核对力矩证据。
 
 ### Stage 6 · 纯模型整体效果展示视频（`16:9` + `9:16` 双画幅）
 按 [showcase_video_spec.md](./references/showcase_video_spec.md) 渲染**纯模型展台效果片**（绝不堆砌流程 PPT 文案）：
 1. 合成极简展馆氛围立体声配乐（48kHz）：
    ```bash
-   node ~/.gemini/config/skills/code-to-print/scripts/synth_showcase_audio.mjs \
+   node "$SKILL_DIR"/scripts/synth_showcase_audio.mjs \
      --out video/audio/ --duration 18
    ```
 2. **先出关键帧预览做视觉 QA**：
    ```bash
-   node ~/.gemini/config/skills/code-to-print/scripts/render_model_showcase.mjs \
+   node "$SKILL_DIR"/scripts/render_model_showcase.mjs \
      --figure outputs/video_figure.glb --base outputs/video_base.glb \
      --title "MODEL NAME" --meta "180 mm / 500,000 TRIANGLES" \
      --audio video/audio/soundtrack.wav --out-dir video/out/ \
@@ -123,7 +130,7 @@ uv run --project ~/.gemini/config/skills/code-to-print python \
    用 `read_file` 验收 `contact_sheet_16x9.png` 与 `contact_sheet_9x16.png`（检查裁切、布光、文字安全区）。
 3. 验收通过后渲染横竖双版 1080p30 电影母版（`-14 LUFS`, H.264 High, `yuv420p`）：
    ```bash
-   node ~/.gemini/config/skills/code-to-print/scripts/render_model_showcase.mjs \
+   node "$SKILL_DIR"/scripts/render_model_showcase.mjs \
      --figure outputs/video_figure.glb --base outputs/video_base.glb \
      --title "MODEL NAME" --meta "180 mm / 500,000 TRIANGLES" \
      --audio video/audio/soundtrack.wav --out-dir video/out/ \
@@ -133,7 +140,7 @@ uv run --project ~/.gemini/config/skills/code-to-print python \
 ---
 
 ## 2. 交付完成标准（Definition of Done）
-每次执行完毕，必须以清晰表格向用户交付并附带可点击路径：
+根据本次目标列出成品链接和待验证项。
 1. **打印模型包**：分体手涂 `.3mf`、一体融合 `.3mf`、独立 `.stl`、DFM 质检图 `qa_contact_sheet.png`；
 2. **异机切片包**：对应喷嘴的 Bambu Studio 预设 JSON + 针对本模型的倾角/支撑涂画要点；
 3. **纯模型展示视频（双画幅）**：`16:9` 横屏 MP4 + `9:16` 竖屏 MP4（均通过 `ffprobe` 校验音画轨与时长）。

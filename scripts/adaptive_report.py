@@ -56,7 +56,7 @@ def _guide(selection):
     headings = " | ".join(METRICS.values())
     weights = " | ".join(f'{selection["weights"][k]*100:g}%' for k in METRICS)
     lines = [
-        "# 接头选型 · V4.0", "",
+        "# 接头选型 · V4.1", "",
         f'**{PROFILES[selection["profile"]]}**　{selection["material"]}　'
         f'喷嘴 Ø{selection["nozzle_mm"]:g} mm　密度 {selection["density_g_cm3"]:g} g/cm³　'
         f'步长 {selection["step_deg"]:g}°', "",
@@ -64,7 +64,7 @@ def _guide(selection):
         "后续切分可能改变活动范围。最终整模检查见 [motion.md](motion.md)。", "",
         "高分方案仍可能与后续切分或组合检查冲突。未通过的方案若已有得分，保留初评分供排查。"
         "直径栏中，铰链标注轴孔直径，转轴标注轴头直径。", "",
-        "承重评分是比较指标，实测保持力矩取自输入。几何预筛未验证实物松紧、耐久或承重，请先试印。", "",
+        "承重评分是比较指标。预筛表只列旧格式参考力矩，绑定样件的实测值与最终核验见 holding_gate.json。请先试印。", "",
         f"| 权重 | {headings} |", "|---|" + "---:|"*len(METRICS), f"| 占比 | {weights} |", "",
     ]
     for decision in selection["decisions"]:
@@ -124,7 +124,7 @@ def _sheet(selection, colors, image, font, page, total):
         line(x, x+.06*score/100, y, color, width)
         label(x+.093, y, f"{score:.1f}", 11, color, bold=selected, right=True)
 
-    label(.033, .945, "CODE TO PRINT    /    SELECTION   4.0", 14, ACCENT, bold=True)
+    label(.033, .945, "CODE TO PRINT    /    SELECTION   4.1", 14, ACCENT, bold=True)
     label(.967, .945, f'{selection["profile"].upper()}     /     {selection["material"]}     /     '
           f'Ø {selection["nozzle_mm"]:g} mm        •        {page+1:02}  OF  {total:02}', 12, SLATE, right=True)
     line(.033, .967, .9, INK, 1.2)

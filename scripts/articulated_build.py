@@ -169,7 +169,8 @@ def build_motion(source, plan, bed):
     v4 = plan.get("version") == 4
     optional = ["expected_size_mm", "min_wall_mm", "print_rotations_deg",
                 "source_sha256", "step_deg", "holding_nmm"]
-    keys(plan, ["version", "cuts"], optional + (["density_g_cm3"] if v4 else []))
+    from joint_acceptance import PLAN_FIELDS
+    keys(plan, ["version", "cuts"], optional + (list(PLAN_FIELDS) if v4 else []))
     require(type(plan["version"]) is int and plan["version"] in (3, 4), "expected a V3 or V4 plan")
     require(isinstance(plan["cuts"], list) and plan["cuts"], "empty motion plan")
     check_part(source, "source")
@@ -194,6 +195,12 @@ def build_motion(source, plan, bed):
     rotations, advice = recommend(a, bed)
     if "print_rotations_deg" not in plan:
         plan["print_rotations_deg"] = rotations
+    else:
+        specified = plan["print_rotations_deg"]
+        require(isinstance(specified, dict) and specified.keys() <= a.parts.keys(),
+                "print_rotations_deg must map existing part IDs to [X,Y,Z]")
+        for rotation in specified.values():
+            vector(rotation, 3, "print rotation")
     return a, plan, dict(orientations=advice)
 
 

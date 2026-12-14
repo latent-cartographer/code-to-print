@@ -18,9 +18,10 @@
 
 import http from 'node:http';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SKILL_ROOT = path.resolve(__dirname, '..');
@@ -43,6 +44,7 @@ function parseArgs(argv) {
     fps: 30,
     mode: 'preview',
     seatedY: null,
+    idleTimeoutSec: 120,
     chrome: process.env.CHROME_PATH || DEFAULT_CHROME,
   };
   for (let i = 0; i < argv.length; i++) {
@@ -59,6 +61,7 @@ function parseArgs(argv) {
     else if (a === '--aspect') cfg.aspect = argv[++i];
     else if (a === '--duration') cfg.duration = parseFloat(argv[++i]);
     else if (a === '--fps') cfg.fps = parseInt(argv[++i], 10);
+    else if (a === '--idle-timeout-sec') cfg.idleTimeoutSec = Number(argv[++i]);
     else if (a === '--seated-y') cfg.seatedY = parseFloat(argv[++i]);
     else if (a === '--preview') cfg.mode = 'preview';
     else if (a === '--full') cfg.mode = 'full';
@@ -68,6 +71,18 @@ function parseArgs(argv) {
 }
 
 const cfg = parseArgs(process.argv.slice(2));
+if (!(cfg.idleTimeoutSec > 0 && cfg.idleTimeoutSec <= 2147483) ||
+    !(cfg.fps > 0 && cfg.duration > 0 && Number.isSafeInteger(Math.round(cfg.fps * cfg.duration)) &&
+      Math.round(cfg.fps * cfg.duration) >= 1)) {
+  console.error('ERROR: Check --idle-timeout-sec, --duration and --fps. At least one frame is required.');
+  process.exit(1);
+}
+for (const file of [cfg.base, cfg.audio, cfg.metaJson, cfg.audioTimeline]) {
+  if (file && !fs.existsSync(file)) {
+    console.error('ERROR: Missing input file ' + file);
+    process.exit(1);
+  }
+}
 if (!cfg.figure || !fs.existsSync(cfg.figure)) {
   console.error('ERROR: --figure <path/to/video_figure.glb> is required and must exist.');
   process.exit(1);
@@ -598,93 +613,114 @@ run().catch(async (err) => {
 </html>`;
 }
 
+function fullEncoderArgs(width, height, stagedOutput) {
+  const ffArgs = [
+    '-y',
+    '-f', 'rawvideo',
+    '-pixel_format', 'rgba',
+    '-video_size', `${width}x${height}`,
+    '-framerate', String(cfg.fps),
+    '-i', 'pipe:0',
+  ];
+  if (cfg.audio) {
+    ffArgs.push('-i', cfg.audio);
+  }
+  ffArgs.push(
+    '-c:v', 'libx264',
+    '-preset', 'medium',
+    '-crf', '16',
+    '-profile:v', 'high',
+    '-level:v', '4.2',
+    '-pix_fmt', 'yuv420p',
+    '-color_primaries', 'bt709',
+    '-color_trc', 'bt709',
+    '-colorspace', 'bt709',
+  );
+  if (cfg.audio) {
+    ffArgs.push(
+      '-c:a', 'aac',
+      '-b:a', '320k',
+      '-ar', '48000',
+      '-af', 'loudnorm=I=-14:TP=-1.0:LRA=10',
+      '-shortest',
+    );
+  } else {
+    ffArgs.push('-an');
+  }
+  ffArgs.push('-movflags', '+faststart', stagedOutput);
+
+  return ffArgs;
+}
+
+async function stopChild(child) {
+  if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return;
+  await new Promise((resolve) => {
+    const force = setTimeout(() => child.kill('SIGKILL'), 2500);
+    child.once('exit', () => {
+      clearTimeout(force);
+      resolve();
+    });
+    child.kill('SIGTERM');
+  });
+}
+
 async function renderOneAspect(aspectName) {
   const width = aspectName === '9x16' ? 1080 : 1920;
   const height = aspectName === '9x16' ? 1920 : 1080;
   const totalFrames = Math.round(cfg.duration * cfg.fps);
-
+  const preview = cfg.mode === 'preview';
+  const expected = preview ? 8 : totalFrames;
+  const html = buildPageHtml({
+    width, height, aspectName, totalFrames, fps: cfg.fps, duration: cfg.duration, mode: cfg.mode,
+  });
+  const basename = preview
+    ? `contact_sheet_${aspectName}.png`
+    : `${slug}_showcase_${aspectName}_1080p${cfg.fps}.mp4`;
+  const output = path.join(cfg.outDir, basename);
   fs.mkdirSync(cfg.outDir, { recursive: true });
-  const previewDir = path.join(cfg.outDir, `_preview_${aspectName}`);
-  if (cfg.mode === 'preview') {
-    fs.rmSync(previewDir, { recursive: true, force: true });
-    fs.mkdirSync(previewDir, { recursive: true });
-  }
+  // Keep interrupted jobs private and preserve the last completed output on failure.
+  const stage = fs.mkdtempSync(path.join(cfg.outDir, '.showcase-'));
+  const stagedOutput = path.join(stage, basename);
+  const tStart = Date.now();
+  let frameCount = 0;
+  let profile, chrome, ffmpeg, encoded;
+  let browserDone = false;
+  let finish;
+  const rendered = new Promise(resolve => { finish = resolve; });
+  let fail;
+  const failed = new Promise((_, reject) => { fail = reject; });
+  const wait = task => Promise.race([task, failed]);
 
-  const outMp4 = path.join(cfg.outDir, `${slug}_showcase_${aspectName}_1080p${cfg.fps}.mp4`);
-  let ffmpegProc = null;
+  const timer = setTimeout(() => {
+    fail(new Error(`${aspectName} timed out after ${cfg.idleTimeoutSec}s without progress (${frameCount}/${expected} frames)`));
+  }, cfg.idleTimeoutSec * 1000);
+  const interrupted = signal => fail(new Error(`Interrupted by ${signal}`));
+  process.on('SIGINT', interrupted);
+  process.on('SIGTERM', interrupted);
 
-  if (cfg.mode === 'full') {
-    const ffArgs = [
-      '-y',
-      '-f', 'rawvideo',
-      '-pixel_format', 'rgba',
-      '-video_size', `${width}x${height}`,
-      '-framerate', String(cfg.fps),
-      '-i', 'pipe:0',
-    ];
-    if (cfg.audio && fs.existsSync(cfg.audio)) {
-      ffArgs.push('-i', cfg.audio);
-    }
-    ffArgs.push(
-      '-c:v', 'libx264',
-      '-preset', 'medium',
-      '-crf', '16',
-      '-profile:v', 'high',
-      '-level:v', '4.2',
-      '-pix_fmt', 'yuv420p',
-      '-color_primaries', 'bt709',
-      '-color_trc', 'bt709',
-      '-colorspace', 'bt709',
-    );
-    if (cfg.audio && fs.existsSync(cfg.audio)) {
-      ffArgs.push(
-        '-c:a', 'aac',
-        '-b:a', '320k',
-        '-ar', '48000',
-        '-af', 'loudnorm=I=-14:TP=-1.0:LRA=10',
-        '-shortest',
-      );
-    } else {
-      ffArgs.push('-an');
-    }
-    ffArgs.push('-movflags', '+faststart', outMp4);
-
-    console.log(`[render:${aspectName}] Launching FFmpeg (${width}x${height} @ ${cfg.fps}fps) -> ${outMp4}`);
-    ffmpegProc = spawn('ffmpeg', ffArgs, { stdio: ['pipe', 'inherit', 'pipe'] });
-    ffmpegProc.stderr.on('data', (d) => {
-      const s = d.toString();
-      if (s.includes('Error') || s.includes('error') || s.includes('Invalid')) {
-        process.stderr.write(`[ffmpeg:${aspectName}] ` + s);
-      }
+  function startEncoder(args) {
+    ffmpeg = spawn('ffmpeg', args, { stdio: [preview ? 'ignore' : 'pipe', 'ignore', 'pipe'] });
+    ffmpeg.on('error', fail);
+    ffmpeg.stdin?.on('error', fail);
+    let diagnostics = '';
+    ffmpeg.stderr.on('data', chunk => { diagnostics = (diagnostics + chunk).slice(-2000); });
+    encoded = new Promise(resolve => {
+      ffmpeg.once('close', (code, signal) => {
+        if (!browserDone || code !== 0) {
+          fail(new Error(`FFmpeg exited ${signal ?? code} after ${frameCount}/${expected} frames\n${diagnostics}`));
+        } else {
+          resolve();
+        }
+      });
     });
   }
 
-  let frameCount = 0;
-  const tStart = Date.now();
-  let resolveDone;
-  let rejectDone;
-  const finished = new Promise((res, rej) => { resolveDone = res; rejectDone = rej; });
-
-  const writeToFfmpeg = (buf) => new Promise((resolve, reject) => {
-    if (!ffmpegProc || ffmpegProc.killed) return reject(new Error('ffmpeg closed unexpectedly'));
-    const ok = ffmpegProc.stdin.write(buf);
-    if (ok) resolve();
-    else ffmpegProc.stdin.once('drain', resolve);
-  });
-
-  const html = buildPageHtml({
-    width,
-    height,
-    aspectName,
-    totalFrames,
-    fps: cfg.fps,
-    duration: cfg.duration,
-    mode: cfg.mode,
-  });
-
-  const server = http.createServer((req, res) => {
+  async function handle(req, res) {
     const urlPath = decodeURIComponent(req.url.split('?')[0]);
-
+    const serve = (filename, type) => {
+      res.writeHead(200, { 'Content-Type': type });
+      fs.createReadStream(filename).on('error', fail).pipe(res);
+    };
     if (req.method === 'GET') {
       if (urlPath === '/' || urlPath === '/index.html') {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
@@ -693,155 +729,138 @@ async function renderOneAspect(aspectName) {
       }
       if (urlPath.startsWith('/three/')) {
         const fp = path.join(THREE_ROOT, urlPath.slice('/three/'.length));
-        if (!fp.startsWith(THREE_ROOT) || !fs.existsSync(fp)) {
-          res.writeHead(404); res.end('Not found'); return;
+        if (!fp.startsWith(THREE_ROOT + path.sep) || !fs.existsSync(fp)) {
+          throw new Error('Missing Three.js resource ' + urlPath);
         }
-        const ext = path.extname(fp).toLowerCase();
-        res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream' });
-        fs.createReadStream(fp).pipe(res);
-        return;
+        return serve(fp, MIME[path.extname(fp).toLowerCase()] || 'application/octet-stream');
       }
-      if (urlPath === '/assets/figure.glb') {
-        res.writeHead(200, { 'Content-Type': 'model/gltf-binary' });
-        fs.createReadStream(cfg.figure).pipe(res);
-        return;
+      if (urlPath === '/assets/figure.glb') return serve(cfg.figure, 'model/gltf-binary');
+      if (urlPath === '/assets/base.glb' && cfg.base) return serve(cfg.base, 'model/gltf-binary');
+      if (urlPath === '/assets/audio_timeline.json' && cfg.audioTimeline) {
+        return serve(cfg.audioTimeline, 'application/json; charset=utf-8');
       }
-      if (urlPath === '/assets/base.glb' && cfg.base && fs.existsSync(cfg.base)) {
-        res.writeHead(200, { 'Content-Type': 'model/gltf-binary' });
-        fs.createReadStream(cfg.base).pipe(res);
-        return;
+    }
+    if (req.method !== 'POST' || browserDone) {
+      res.writeHead(404); res.end();
+      return;
+    }
+
+    const chunks = [];
+    let bytes = 0;
+    for await (const chunk of req) {
+      bytes += chunk.length;
+      if (bytes > width * height * 5) throw new Error('Oversized frame');
+      chunks.push(chunk);
+    }
+    const data = Buffer.concat(chunks);
+    if (urlPath === '/error') throw new Error(`Browser error (${aspectName}):\n${data}`);
+    if (urlPath === '/done') {
+      const result = JSON.parse(data.toString());
+      if (result.mode !== cfg.mode || result.frames !== expected || frameCount !== expected) {
+        throw new Error(`Incomplete render (${frameCount}/${expected} frames)`);
       }
-      if (urlPath === '/assets/audio_timeline.json' && cfg.audioTimeline && fs.existsSync(cfg.audioTimeline)) {
-        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-        fs.createReadStream(cfg.audioTimeline).pipe(res);
-        return;
+      browserDone = true;
+      finish(result);
+    } else if (preview && /^\/preview_frame\/\d+$/.test(urlPath) && frameCount < expected) {
+      const idx = Number(urlPath.split('/').pop());
+      if (idx >= totalFrames || !data.length) throw new Error('Invalid preview frame');
+      // A short clip can select the same sample frame twice. Keep all eight tiles.
+      fs.writeFileSync(path.join(stage, `f_${frameCount}_${idx}.png`), data);
+      console.log(`[preview:${aspectName}] Saved keyframe ${++frameCount}/8`);
+    } else if (!preview && urlPath === '/raw_frame/' + frameCount && frameCount < expected) {
+      if (bytes !== width * height * 4) throw new Error(`Invalid RGBA frame ${frameCount} (${bytes} bytes)`);
+      await new Promise((resolve, reject) => {
+        ffmpeg.stdin.write(data, error => error ? reject(error) : resolve());
+      });
+      frameCount++;
+      if (frameCount % 60 === 0 || frameCount === totalFrames) {
+        const elapsed = (Date.now() - tStart) / 1000;
+        const rate = frameCount / Math.max(elapsed, 0.001);
+        const eta = (totalFrames - frameCount) / Math.max(rate, 0.001);
+        console.log(`[render:${aspectName}] ${frameCount}/${totalFrames} (${(frameCount / totalFrames * 100).toFixed(1)}%) | ${rate.toFixed(1)} fps | ETA ${eta.toFixed(0)}s`);
       }
-      res.writeHead(404); res.end('Not found');
-      return;
+    } else {
+      throw new Error(`Unexpected frame ${urlPath}, received ${frameCount}/${expected}`);
     }
+    timer.refresh();
+    res.end('ok');
+  }
 
-    if (req.method === 'POST' && urlPath.startsWith('/preview_frame/')) {
-      const fIdx = parseInt(urlPath.split('/').pop(), 10);
-      const chunks = [];
-      req.on('data', (c) => chunks.push(c));
-      req.on('end', () => {
-        const buf = Buffer.concat(chunks);
-        const sec = (fIdx / cfg.fps).toFixed(2).padStart(5, '0');
-        const outPath = path.join(previewDir, `f_${String(fIdx).padStart(4, '0')}_${sec}s.png`);
-        fs.writeFileSync(outPath, buf);
-        frameCount++;
-        console.log(`[preview:${aspectName}] Saved keyframe ${frameCount}/8: ${path.basename(outPath)}`);
-        res.writeHead(200); res.end('ok');
-      });
-      return;
-    }
-
-    if (req.method === 'POST' && urlPath.startsWith('/raw_frame/')) {
-      const chunks = [];
-      req.on('data', (c) => chunks.push(c));
-      req.on('end', async () => {
-        try {
-          await writeToFfmpeg(Buffer.concat(chunks));
-          frameCount++;
-          if (frameCount % 60 === 0 || frameCount === totalFrames) {
-            const elapsed = (Date.now() - tStart) / 1000;
-            const rate = frameCount / Math.max(elapsed, 0.001);
-            const eta = (totalFrames - frameCount) / Math.max(rate, 0.001);
-            console.log(`[render:${aspectName}] ${frameCount}/${totalFrames} (${(frameCount / totalFrames * 100).toFixed(1)}%) | ${rate.toFixed(1)} fps | ETA ${eta.toFixed(0)}s`);
-          }
-          res.writeHead(200); res.end('ok');
-        } catch (e) {
-          res.writeHead(500); res.end(String(e));
-          rejectDone(e);
-        }
-      });
-      return;
-    }
-
-    if (req.method === 'POST' && urlPath === '/done') {
-      let body = '';
-      req.on('data', (d) => { body += d; });
-      req.on('end', () => {
-        res.writeHead(200); res.end('ok');
-        resolveDone(JSON.parse(body));
-      });
-      return;
-    }
-
-    if (req.method === 'POST' && urlPath === '/error') {
-      let body = '';
-      req.on('data', (d) => { body += d; });
-      req.on('end', () => {
-        res.writeHead(200); res.end('ok');
-        rejectDone(new Error(`Browser error (${aspectName}):\n` + body));
-      });
-      return;
-    }
-
-    res.writeHead(404); res.end();
+  const server = http.createServer((req, res) => {
+    handle(req, res).catch(error => {
+      res.destroy();
+      fail(error);
+    });
   });
-
-  await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  const port = server.address().port;
-  const url = `http://127.0.0.1:${port}/`;
-  console.log(`[render:${aspectName}] Launching Headless Chrome Metal GPU (${cfg.mode}) -> ${url}`);
-
-  const chrome = spawn(cfg.chrome, [
-    '--headless=new',
-    '--no-first-run',
-    '--no-default-browser-check',
-    '--disable-background-timer-throttling',
-    '--disable-renderer-backgrounding',
-    '--use-gl=angle',
-    '--use-angle=metal',
-    '--enable-webgl',
-    '--ignore-gpu-blocklist',
-    `--window-size=${width},${height}`,
-    url,
-  ], { stdio: ['ignore', 'ignore', 'pipe'] });
-
-  chrome.stderr.on('data', (d) => {
-    const s = d.toString();
-    if (s.includes('Shader') || s.includes('ERROR:gl') || s.includes('Uncaught')) {
-      process.stderr.write(`[Chrome:${aspectName}] ` + s);
-    }
-  });
-
+  server.on('error', fail);
   try {
-    const result = await finished;
-    const elapsed = ((Date.now() - tStart) / 1000).toFixed(2);
-    console.log(`[render:${aspectName}] Done in ${elapsed}s:`, result);
+    profile = fs.mkdtempSync(path.join(os.tmpdir(), 'ctp-showcase-'));
+    await wait(new Promise(resolve => server.listen(0, '127.0.0.1', resolve)));
+    if (!preview) startEncoder(fullEncoderArgs(width, height, stagedOutput));
+    const url = `http://127.0.0.1:${server.address().port}/`;
+    console.log(`[render:${aspectName}] Launching Headless Chrome Metal GPU (${cfg.mode}) -> ${url}`);
+    chrome = spawn(cfg.chrome, [
+      `--user-data-dir=${profile}`,
+      '--headless=new',
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--disable-background-timer-throttling',
+      '--disable-renderer-backgrounding',
+      '--use-gl=angle',
+      '--use-angle=metal',
+      '--enable-webgl',
+      '--ignore-gpu-blocklist',
+      `--window-size=${width},${height}`,
+      url,
+    ], { stdio: ['ignore', 'ignore', 'pipe'] });
+    chrome.on('error', fail);
+    let diagnostics = '';
+    chrome.stderr.on('data', chunk => {
+      const s = chunk.toString();
+      diagnostics = (diagnostics + s).slice(-2000);
+      if (/Shader|ERROR:gl|Uncaught/.test(s)) process.stderr.write(`[Chrome:${aspectName}] ` + s);
+    });
+    chrome.once('exit', (code, signal) => {
+      if (!browserDone) {
+        fail(new Error(`Chrome exited ${signal ?? code} before /done (${frameCount}/${expected} frames)\n${diagnostics}`));
+      }
+    });
 
-    if (ffmpegProc) {
-      ffmpegProc.stdin.end();
-      await new Promise((res, rej) => {
-        ffmpegProc.on('close', (code) => (code === 0 ? res() : rej(new Error(`ffmpeg exited ${code}`))));
-      });
-      const mb = (fs.statSync(outMp4).size / 1e6).toFixed(2);
-      console.log(`[render:${aspectName}] Master MP4 saved -> ${outMp4} (${mb} MB)`);
-    }
-
-    if (cfg.mode === 'preview') {
-      const sheetPath = path.join(cfg.outDir, `contact_sheet_${aspectName}.png`);
+    await wait(rendered);
+    if (preview) {
       const scaleFilter = aspectName === '9x16'
         ? 'scale=360:640,tile=4x2:padding=8:margin=8:color=#0B0E14'
         : 'scale=640:360,tile=4x2:padding=8:margin=8:color=#0B0E14';
-      execFileSync('ffmpeg', [
-        '-y',
-        '-pattern_type', 'glob',
-        '-i', path.join(previewDir, 'f_*.png'),
-        '-vf', scaleFilter,
-        sheetPath,
-      ], { stdio: 'ignore' });
-      fs.rmSync(previewDir, { recursive: true, force: true });
-      console.log(`[preview:${aspectName}] Saved 4x2 QA contact sheet -> ${sheetPath}`);
+      startEncoder([
+        '-y', '-pattern_type', 'glob', '-i', path.join(stage, 'f_*.png'),
+        '-vf', scaleFilter, stagedOutput,
+      ]);
+    } else {
+      ffmpeg.stdin.end();
     }
+    await wait(encoded);
+    const size = fs.statSync(stagedOutput).size;
+    if (!size) throw new Error('Empty FFmpeg output');
+    fs.renameSync(stagedOutput, output);
+    const elapsed = ((Date.now() - tStart) / 1000).toFixed(2);
+    console.log(`[${cfg.mode}:${aspectName}] Done in ${elapsed}s -> ${output} (${(size / 1e6).toFixed(2)} MB)`);
   } finally {
-    chrome.kill('SIGTERM');
+    clearTimeout(timer);
     server.close();
+    server.closeAllConnections?.();
+    ffmpeg?.stdin?.destroy();
+    await Promise.all([stopChild(chrome), stopChild(ffmpeg)]);
+    process.off('SIGINT', interrupted);
+    process.off('SIGTERM', interrupted);
+    for (const dir of [profile, stage]) {
+      if (dir) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 4, retryDelay: 150 });
+    }
   }
 }
 
-for (const asp of aspects) {
-  await renderOneAspect(asp);
+try {
+  for (const asp of aspects) await renderOneAspect(asp);
+} catch (error) {
+  console.error('ERROR:', error.message);
+  process.exitCode = 1;
 }

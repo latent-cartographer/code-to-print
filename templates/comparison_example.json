@@ -1,0 +1,116 @@
+{
+  "A": {
+    "preferences": {
+      "profile": "balanced",
+      "allow_hardware": true,
+      "required": {},
+      "targets": {},
+      "radial_clearance_mm": 0.18
+    },
+    "pose": {
+      "torso": {
+        "Z": -15.0
+      },
+      "head": {
+        "Z": 32.0,
+        "X": 8
+      },
+      "upper_arm_neg_x": {
+        "Z": 36.0
+      },
+      "hand_neg_x": {
+        "Z": 36.0
+      },
+      "shin_neg_x": {
+        "X": 50.0
+      },
+      "shin_pos_x": {
+        "X": 18.0
+      }
+    }
+  },
+  "B": {
+    "preferences": {
+      "profile": "mobility",
+      "allow_hardware": false,
+      "required": {
+        "torso": "fixed"
+      },
+      "targets": {},
+      "radial_clearance_mm": 0.18
+    },
+    "pose": {
+      "head": {
+        "Z": 32.0,
+        "X": 8
+      },
+      "upper_arm_neg_x": {
+        "Z": 36.0
+      },
+      "hand_neg_x": {
+        "Z": 36.0
+      }
+    }
+  },
+  "C": {
+    "preferences": {
+      "profile": "balanced",
+      "allow_hardware": true,
+      "required": {
+        "torso": "fixed"
+      },
+      "targets": {},
+      "radial_clearance_mm": 0.18
+    },
+    "pose": {
+      "head": {
+        "Z": 32.0,
+        "X": 8
+      },
+      "upper_arm_neg_x": {
+        "Z": 36.0
+      },
+      "hand_neg_x": {
+        "Z": 36.0
+      },
+      "shin_neg_x": {
+        "X": 50.0
+      },
+      "shin_pos_x": {
+        "X": 18.0
+      }
+    }
+  },
+  "D": {
+    "preferences": {
+      "profile": "mobility",
+      "allow_hardware": false,
+      "required": {
+        "torso": "fixed"
+      },
+      "targets": {},
+      "radial_clearance_mm": 0.18
+    },
+    "pose": {
+      "head": {
+        "Z": 32.0,
+        "X": 8
+      },
+      "upper_arm_neg_x": {
+        "Z": 36.0
+      },
+      "hand_neg_x": {
+        "Z": 36.0
+      }
+    },
+    "regions": [
+      "waist",
+      "neck",
+      "wrists",
+      "shoulders"
+    ]
+  },
+  "E": {
+    "orient_from": "A"
+  }
+}

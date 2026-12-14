@@ -1,21 +1,17 @@
-# Code-to-Print · Antigravity Skill
+# Code-to-Print V4.1
 
-> **全模态输入（手绘图 / 2D 概念图 / 四视图 / 现成 3D / 纯文字描述）→ 高成功率 3D 打印模型包（`.3mf`/`.stl` + 拓竹 A1 精准切片支撑配置）+ 横竖双画幅（`16:9` + `9:16`）纯模型展台展示视频**
+[快速开始与验收](references/workflow41.md) · [使用说明](SKILL.md) · [关节实测](references/holding_v41.md)
 
-[![Antigravity Skill](https://img.shields.io/badge/Antigravity-Global%20Skill-blue)](./SKILL.md)
-[![Bambu Lab A1](https://img.shields.io/badge/FDM-Bambu%20Lab%20A1-00ae42)](./references/slicer_profiles_bambu.md)
-[![Dual Aspect Video](https://img.shields.io/badge/Showcase-16%3A9%20%2B%209%3A16-e82a34)](./references/showcase_video_spec.md)
-
----
+从本地模型生成可核验的打印候选、关节方案、切片证据与可选展示视频。保留独立的 V4.0 仓库。
 
 ## 核心特性 / Highlights
 
 - **全模态智能路由（Input Router）**：自动识别纸面手绘草图、2D 彩图/概念图、四视图设定稿、现成 `.glb/.stl/.obj` 或纯文字描述，精准切入对应阶段，不浪费算力与时间。
-- **[自适应关节选型 V4.0](./references/adaptive.md)** 对同一部位构建球关节、防脱转轴、螺钉铰链和固定接头，检查实际装配、转动和打印条件，按偏好给出排名。附离线对照页、逐项淘汰原因和对应试配盘。
+- **[自适应关节选型 V4.1](./references/adaptive.md)** 对同一部位构建球关节、防脱转轴、螺钉铰链和固定接头，检查实际装配、转动和打印条件，按偏好给出排名。附离线对照页、逐项淘汰原因和对应试配盘。
 - **[可动关节 V3.0](./references/articulation.md)** 把合适的颈部改成四瓣球窝，双膝改成 M2 铰链，腰部可选球关节。可生成试配块、测算各轴活动范围、检查组合姿势并记录实测保持力矩。
 - **[自动分件与固定装配 V2.0](./references/assembly.md)** 从站姿人形整模寻找腰、颈、腕和可选膝部切面，选择接头和打印朝向。支持预览、修改、导出 STL 与分盘 3MF，并保留 V1 手动方案。
 - **物理打印踩坑沉淀的 3 道硬门禁（QA Gates）**：
-  - **Gate-1（`anatomy-qa` 解剖显微镜）**：在进入 3D 重建前自动生成 `2.5×` 头雕 / 左手 / 右手 / 双脚特写质检表，根治 AI 常见“五根等长手指 / 缺对生大拇指 / 左右侧视朝向反”问题；
+  - **Gate-1（`anatomy-qa` 解剖显微镜）**：在进入 3D 重建前自动生成 `2.5×` 头雕 / 左手 / 右手 / 双脚特写质检表，协助识别 AI 常见“五根等长手指 / 缺对生大拇指 / 左右侧视朝向反”问题；
   - **Gate-2（DFM 体检 + 定制脚槽底座）**：自动 Y-up → Z-up 翻正、双脚落差检测、水密流形修复、`manifold3d` 精确 `+0.25 mm` 公差布尔脚槽底座、6 视图 + 悬垂热力图质检表；
   - **Gate-3（视频关键帧视觉 QA）**：全量渲染前自动输出 `16:9` + `9:16` 关键帧预览图，确认构图、裁切、安全区与光影后再跑电影母版。
 - **异机切片精准交付（Bambu Lab A1 实战预设）**：附带可直接导入 Bambu Studio / OrcaSlicer 的 `0.4 mm` 与 `0.2 mm` 精细手办树状支撑工艺预设（`tree_slim` + `30°` + `Top Z 0.16mm` + 悬垂降速 `20/10 mm/s` + 最小层时间 `≥8s`）。
@@ -56,14 +52,10 @@ code-to-print/
 ## 安装与环境初始化 / Installation
 
 ```bash
-# 1. 克隆到 Antigravity 全局 Skills 目录
-git clone --branch feat/assembly-v4 https://github.com/latent-cartographer/code-to-print.git \
-  ~/.gemini/config/skills/code-to-print
-
-# 2. 初始化独立 Python 与 Node 依赖（仅需执行一次）
-cd ~/.gemini/config/skills/code-to-print
-uv sync --python 3.11
-npm install --omit=dev
+# 在 V4.1 源码根目录执行
+uv sync --frozen --python 3.11
+npm ci --omit=dev
+./ctp doctor
 ```
 
 ### 环境要求 / Prerequisites
@@ -78,7 +70,7 @@ npm install --omit=dev
 ## 独立脚本速查 / CLI Quickstart
 
 ```bash
-SKILL=~/.gemini/config/skills/code-to-print
+SKILL="$(pwd -P)"
 
 # 1. 手绘草图去纸噪归一化
 uv run --project "$SKILL" python "$SKILL/scripts/prep_and_split.py" clean \
@@ -86,7 +78,7 @@ uv run --project "$SKILL" python "$SKILL/scripts/prep_and_split.py" clean \
 
 # 2. 四视图连通域切分 + 统一基线
 uv run --project "$SKILL" python "$SKILL/scripts/prep_and_split.py" split \
-  turnaround/sheet.png -o turnaround/
+  turnaround/sheet.png -o turnaround/split/
 
 # 3. Gate-1：2.5× 局部解剖显微镜（查大拇指/手指/面部/双脚）
 uv run --project "$SKILL" python "$SKILL/scripts/prep_and_split.py" anatomy-qa \
@@ -120,7 +112,7 @@ node "$SKILL/scripts/render_model_showcase.mjs" \
 
 ## 可选的 Stage 4.5 分件与装配
 
-### 自动比较方案 · V4.0
+### 自动比较方案 · V4.1
 
 输入定尺后的单实体 STL，毫米制、Z 轴朝上。在项目根目录运行以下命令。使用新输出路径。
 

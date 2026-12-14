@@ -115,7 +115,7 @@ def _validate_sweep(step, density):
     positive(density, "density_g_cm3")
 
 
-def _analyze_joint(assembly, cut, shapes, owners, step, density, holding):
+def _analyze_joint(assembly, cut, shapes, owners, step, density, holding, *, provisional=False):
     joint = cut["joints"][0]
     kind, child = joint["type"], cut["child"]
     names = descendants(assembly.cuts, child)
@@ -144,18 +144,19 @@ def _analyze_joint(assembly, cut, shapes, owners, step, density, holding):
         require(measured >= 0, "negative holding torque")
         torque.update(measured_nmm=measured, ratio=round(measured/gravity, 4) if gravity > 1e-9 else None)
     ranges = [sweep(shapes, moving, kind, center, label, axis, step) for label, axis in axes.items()]
-    require(any(a["max_deg"] > a["min_deg"] for a in ranges), f"{child} blocked at first motion step")
+    if not provisional:
+        require(any(a["max_deg"] > a["min_deg"] for a in ranges), f"{child} blocked at first motion step")
     return dict(parent=cut["parent"], child=child, type=kind, moving=moving,
                 center_mm=center.tolist(), axes=ranges, holding=torque)
 
 
-def analyze_joint(assembly, child, step=3., density=DENSITY_G_CM3):
+def analyze_joint(assembly, child, step=3., density=DENSITY_G_CM3, *, provisional=False):
     """Sweep one pivot. The caller must already have checked neutral overlaps."""
     _validate_sweep(step, density)
     cut = next((c for c in assembly.cuts if c["child"] == child), None)
     require(cut is not None and cut["joints"][0]["type"] in LIMITS, f"{child}: unknown movable joint")
     shapes, owners = scene_parts(assembly)
-    return _analyze_joint(assembly, cut, shapes, owners, step, density, {})
+    return _analyze_joint(assembly, cut, shapes, owners, step, density, {}, provisional=provisional)
 
 
 def analyze(assembly, step=3., holding=None, *, density=DENSITY_G_CM3, allow_fixed=False):

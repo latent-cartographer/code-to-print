@@ -7,17 +7,23 @@ from pathlib import Path
 from articulated_build import automatic, build_motion
 from articulated_motion import analyze, check_pose, preview_pose, save_pose
 from assembly_geometry import require
+from joint_acceptance import holding_gate, measurement_template
 
 
 def prepare(solid, source_hash, bed, plan, regions, wall, magnetic, waist_ball, step, pose_path,
-            *, adaptive=False, profile=None, preferences=None, baseline=None):
+            *, adaptive=False, profile=None, preferences=None, baseline=None, validate_export=None):
     if step is None:
         step = plan.get("step_deg", 3.) if plan else 3.
+    angles = plan.get("requested_pose") if plan else None
+    if pose_path is not None:
+        angles = json.loads(Path(pose_path).read_text(encoding="utf-8"))
+        require(isinstance(angles, dict), "expected a pose object")
     if adaptive:
         from adaptive_planner import plan_adaptive
         assembly, plan, data, report = plan_adaptive(
             solid, bed, regions=regions, wall=wall, magnetic=magnetic, step=step,
-            profile=profile, preferences=preferences, baseline=baseline)
+            profile=profile, preferences=preferences, baseline=baseline, pose=angles, source_hash=source_hash,
+            validate_export=validate_export)
         data["selection"].update(source_sha256=source_hash, build_volume_mm=bed)
     elif plan is None:
         assembly, plan, data = automatic(solid, bed, regions=regions, wall=wall,
@@ -29,11 +35,15 @@ def prepare(solid, source_hash, bed, plan, regions, wall, magnetic, waist_ball, 
     if not adaptive:
         report = analyze(assembly, step, plan.get("holding_nmm"), density=plan.get("density_g_cm3", 1.24),
                          allow_fixed=plan["version"] == 4)
-    if pose_path is None:
+        report["holding_gate"] = holding_gate(assembly, plan, report)
+    if "pose" in report:
+        pose = report["pose"]
+    elif angles is None:
         pose = preview_pose(assembly, report)
     else:
-        angles = json.loads(Path(pose_path).read_text(encoding="utf-8"))
         pose = check_pose(assembly, report, angles)
+        if plan["version"] == 4:
+            plan["requested_pose"] = angles
     report.update(version=plan["version"], density_g_cm3=plan.get("density_g_cm3", 1.24),
                   source_sha256=source_hash, build_volume_mm=bed, pose=pose, cuts=assembly.cuts,
                   print_rotations_deg=plan["print_rotations_deg"], **data)
@@ -61,7 +71,7 @@ def guide(report):
             lines.append(f'| {m["child"]} | {axis["label"]} | {" 至 ".join(bounds)} | {hits or "未遇碰撞"} |')
     lines += ["", "## 组合姿势", "",
               f'沿各轴同步插值检查了 {pose["samples"]} 个姿态（含原位）。pose.glb 供静态查看，'
-              '未检查站立平衡。打印请用分盘 3MF 或单件 STL。', "", "转角单位为度，可另存为 JSON 供 --pose 使用。",
+              '碰撞通过并不保证能站立。打印请用分盘 3MF 或单件 STL。', "", "转角单位为度，可另存为 JSON 供 --pose 使用。",
               "", "```json", json.dumps(pose["angles_deg"], indent=2), "```", "",
               "## 姿态保持", "",
               f'以密度 {report["density_g_cm3"]:g} g/cm³ 的实心打印件估算。'
@@ -73,11 +83,25 @@ def guide(report):
         h = m["holding"]
         values = [h["solid_mass_g"], h["neutral_gravity_nmm"], h["gravity_bound_nmm"], h["measured_nmm"], h["ratio"]]
         lines.append(f'| {m["child"]} | ' + " | ".join("未测" if v is None else f"{v:g}" for v in values) + " |")
-    lines += ["", "在试件转轴外已知距离处施加垂直于力臂的力，记录刚开始滑动时的力（N）乘距离（mm）。"
-              "回放时在 plan.json 的 holding_nmm 按转动零件名填入实测值。重新选型时偏好文件还要分候选 ID。"
-              "球关节取多方向中的较小值。"
-              "比值小于 1 时，按该估算有下垂风险。更高的比值也不能保证长期保持姿势。",
-              "", "## 试配与支撑", "",
+    gate = report["holding_gate"]
+    status = {"pass": "实测力矩符合设定余量", "pending": "待验证", "fail": "实测力矩不足",
+              "not_applicable": "全固定，不适用"}
+    reasons = {"unmeasured": "未测", "below_minimum": "低于门槛或为零",
+               "stale_fingerprint": "模型、方向或工艺变化，旧测值失效",
+               "missing_process_metadata": "工艺信息不足", "matched_measurement": "样品记录匹配",
+               "unbound_legacy_value": "旧格式测值仅作参考"}
+    lines += ["", f'**保持力矩复核 · {status[gate["status"]]}**。要求为最终重力矩的 {gate["min_hold_ratio"]:g} 倍，且读数须大于零。'
+              '此项只评估实测起滑力矩，不替代整体实物验收。', ""]
+    for child, item in gate["joints"].items():
+        lines.append(f'- {child} · {item["candidate"]}，要求 {item["required_nmm"]:.5g} N·mm，{reasons[item["reason"]]}。')
+    if gate["joints"]:
+        if gate["missing_metadata"]:
+            lines.append("- 缺少工艺字段 " + "、".join(gate["missing_metadata"]) + "。补全后重新生成模板。")
+        lines += ["", "在正式层向试件上测起滑力（N）乘垂直力臂（mm），球关节取多方向的较小值。"
+                  "用 measurement_template.json 按样件填写测量值、样件 ID 和循环次数，"
+                  "将 holding_evidence 合并到 V4 偏好或 V4 计划。请移除同一候选的旧 holding_nmm。"
+                  "若方向、尺寸或工艺有变，需重新试印。"]
+    lines += ["", "## 试配与支撑", "",
               "按原尺寸试印，清理残料后先干装。活动面禁胶。小件和五金请远离儿童。"]
     kinds = {m["type"] for m in report["motion"]}
     if kinds.intersection({"ball", "swivel"}):
@@ -101,6 +125,10 @@ def guide(report):
 
 def write_motion(assembly, report, out):
     from articulated_preview import render
+    gate = report["holding_gate"]
+    for name, data in (("holding_gate", gate), ("measurement_template", measurement_template(gate))):
+        (out / (name + ".json")).write_text(json.dumps(data, ensure_ascii=False, indent=2,
+                                                       allow_nan=False) + "\n", encoding="utf-8")
     (out / "motion_report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False,
                                                         allow_nan=False) + "\n", encoding="utf-8")
     (out / "motion.md").write_text(guide(report), encoding="utf-8")

@@ -17,7 +17,7 @@ def write_viewer(report, out):
     selection = report["selection"]
     prefs = {k: selection[k] for k in ("profile", "weights", "density_g_cm3", "nozzle_mm", "material",
              "radial_clearance_mm", "min_hold_ratio", "allow_hardware", "required", "targets",
-             "holding_nmm") if k in selection}
+             "holding_nmm", "holding_evidence", "process", "search_budget") if k in selection}
     diagrams = []
     for stem, label in (("selection", "选型总览"), ("motion_preview", "关节剖面"), ("pose_preview", "组合姿势")):
         for page in range(1, 100):
@@ -50,7 +50,7 @@ PAGE = r"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>关节选型 · Code to Print V4</title>
+<title>关节选型 · Code to Print V4.1</title>
 <style>
 *{box-sizing:border-box} body{margin:0;background:#f6f6f0;color:#183449;font:15px/1.6 system-ui,sans-serif;font-variant-numeric:tabular-nums}
 main{max-width:1370px;margin:auto;padding:28px 4% 44px}header,.row,nav{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
@@ -77,7 +77,7 @@ img{display:block;width:100%;height:auto;border-radius:5px}footer{margin-top:18p
 @media(max-width:860px){.grid{grid-template-columns:1fr}section{padding:15px}.sliders{display:grid;grid-template-columns:1fr 1fr;column-gap:20px}}
 @media(max-width:550px){.sliders{display:block}.scores{grid-template-columns:repeat(3,1fr)}.rank{grid-template-columns:18px 1fr 45px}.rank .track{display:none}}
 </style></head><body><main>
-<header><div><div class="brand">CODE TO PRINT　/　04</div><h1>关节选型试算</h1></div><p id="spec"></p></header>
+<header><div><div class="brand">CODE TO PRINT　/　4.1</div><h1>关节选型试算</h1></div><p id="spec"></p></header>
 <div class="banner" id="status" role="status"></div>
 <p>仅对当前通过检查的候选重新排序。改变前一处关节可能影响后续装配，试算不会修改已导出的模型。下载偏好后请重新运行选型和整模检查。</p>
 <div class="grid">
@@ -87,7 +87,7 @@ img{display:block;width:100%;height:auto;border-radius:5px}footer{margin-top:18p
 <div class="sliders" id="sliders"></div>
 <button id="download" class="primary">下载偏好 JSON</button>
 <p style="margin-top:10px">保留材料、活动目标、实测值和限制条件。按原命令重新生成时使用 <code>--adaptive --preferences preferences-v4.json</code>，选择新输出目录并去掉旧的 <code>--profile</code>。</p>
-<details><summary>怎样理解评分</summary><p>活动衡量各轴目标的覆盖程度。承重比较估算力矩和结构尺寸，有实测值时还要满足指定余量。打印考虑贴床和悬垂，接缝参考遮挡与去除量，装配考虑外购件和步骤，配合比较壁厚、槽宽和间隙与喷嘴的比例。</p><p>各项满分 100。承重与配合评分无法证明实物强度或持姿能力，仍需试印。</p></details></section>
+<details><summary>怎样理解评分</summary><p>活动衡量各轴目标的覆盖程度。承重比较估算力矩和结构尺寸。实测值在最终整模上核对方向、工艺和指定余量，请看 holding_gate.json。打印考虑贴床和悬垂，接缝参考遮挡与去除量，装配考虑外购件和步骤，配合比较壁厚、槽宽和间隙与喷嘴的比例。</p><p>各项满分 100。承重与配合评分无法证明实物强度或持姿能力，仍需试印。</p></details></section>
 <section><div class="row"><h2>按部位比较</h2><span id="joint"></span></div>
 <nav id="sites" aria-label="选择关节"></nav><p id="targets"></p><div id="ranking"></div>
 <h2 id="heading"></h2><div class="scores" id="scores"></div><p id="facts"></p>

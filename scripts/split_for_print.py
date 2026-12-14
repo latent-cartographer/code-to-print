@@ -198,7 +198,8 @@ def export(assembly, plan, out, bed, source_hash, *, original=None):
 
 def run(source, plan_path, dest, bed=None, *, auto=False, regions=None, wall=1.2,
         magnetic=False, preview=False, articulate=False, joint_test=None, waist_ball=False,
-        step=None, pose_path=None, adaptive=False, profile=None, preferences=None, baseline=None):
+        step=None, pose_path=None, adaptive=False, profile=None, preferences=None, baseline=None,
+        stance="biped"):
     """Take the exported figure STL as the sole authority on coordinates and scale."""
     dest = Path(dest)
     require(adaptive or all(arg is None for arg in (profile, preferences, baseline)),
@@ -244,25 +245,39 @@ def run(source, plan_path, dest, bed=None, *, auto=False, regions=None, wall=1.2
     solid = md.Manifold(md.Mesh(np.ascontiguousarray(mesh.vertices, dtype=np.float32),
                                 np.ascontiguousarray(mesh.faces, dtype=np.uint32)))
     source_hash = hashlib.sha256(source_bytes).hexdigest()
-    if motion:
-        from articulated_io import prepare
-        assembly, plan, analysis = prepare(solid, source_hash, bed, plan, regions, wall, magnetic,
-                                           waist_ball, step, pose_path, adaptive=adaptive,
-                                           profile=profile, preferences=preferences, baseline=baseline)
-    elif auto:
-        from assembly_planner import propose
-        assembly, plan, analysis = propose(solid, bed, regions=regions, wall=wall, magnetic=magnetic)
-        analysis.update(source_sha256=source_hash, build_volume_mm=bed)
-    else:
-        assembly = build(solid, plan)
     dest.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=dest.parent, prefix=".assembly-") as stage:
         out = Path(stage)
+        report = None
+
+        def validate_export(candidate, candidate_plan):
+            # Keep failed round trips out of the winning kit. A ValueError
+            # backtracks in the adaptive search. Filesystem errors propagate.
+            nonlocal report
+            with tempfile.TemporaryDirectory(dir=out, prefix=".trial-") as trial:
+                local = Path(trial)
+                report = export(candidate, candidate_plan, local, bed, source_hash, original=solid)
+                for artifact in list(local.iterdir()):
+                    artifact.rename(out / artifact.name)
+
+        if motion:
+            from articulated_io import prepare
+            assembly, plan, analysis = prepare(
+                solid, source_hash, bed, plan, regions, wall, magnetic, waist_ball, step, pose_path,
+                adaptive=adaptive, profile=profile, preferences=preferences, baseline=baseline,
+                validate_export=validate_export if adaptive and not preview else None)
+        elif auto:
+            from assembly_planner import propose
+            assembly, plan, analysis = propose(solid, bed, regions=regions, wall=wall, magnetic=magnetic)
+            analysis.update(source_sha256=source_hash, build_volume_mm=bed)
+        else:
+            assembly = build(solid, plan)
         if preview:
             (out / "plan.json").write_text(json.dumps(plan, indent=2, allow_nan=False) + "\n", encoding="utf-8")
             report = analysis
         else:
-            report = export(assembly, plan, out, bed, source_hash, original=solid if auto or motion else None)
+            if report is None:
+                report = export(assembly, plan, out, bed, source_hash, original=solid if auto or motion else None)
             if auto or motion:
                 analysis["reassembly"] = report["reassembly"]
         if motion:
@@ -271,6 +286,13 @@ def run(source, plan_path, dest, bed=None, *, auto=False, regions=None, wall=1.2
             if plan["version"] == 4 and not preview and joint_test is None:
                 from adaptive_fit import export_fit
                 export_fit(plan, bed, out)
+                from physical_review import review_kit
+                (out / "pose.json").write_text(json.dumps(analysis["pose"]["angles_deg"], indent=2)+"\n")
+                if adaptive:
+                    cfg = json.loads(Path(preferences).read_text()) if preferences else {}
+                    cfg["profile"] = analysis["selection"]["profile"]
+                    (out / "preferences.json").write_text(json.dumps(cfg, indent=2)+"\n")
+                review_kit(out, stance=stance)
         elif auto:
             from assembly_review import review
             review(assembly, analysis, out)
@@ -295,6 +317,7 @@ def main():
     cli.add_argument("--waist-ball", action="store_true", help="Try a 10 mm ball in place of the waist dowels")
     cli.add_argument("--step-deg", type=float, help="V3/V4 sweep resolution, 1 to 5 degrees (default 3)")
     cli.add_argument("--pose", type=Path, help="V3/V4 pose JSON with child names and local axis angles")
+    cli.add_argument("--stance", choices=("biped","stand","handheld"), default="biped")
     mode.add_argument("--auto", action="store_true", help="Plan fixed joints on an upright figurine")
     cli.add_argument("--regions", nargs="+", choices=(*REGIONS, "shoulders"),
                      help="Default: waist neck wrists, plus knees for V3/V4 and shoulders for V4")
@@ -322,7 +345,8 @@ def main():
             wall=1.2 if args.min_wall_mm is None else args.min_wall_mm,
             magnetic=args.magnet_hands, preview=args.preview, articulate=args.articulate,
             joint_test=args.joint_test, waist_ball=args.waist_ball, step=args.step_deg, pose_path=args.pose,
-            adaptive=args.adaptive, profile=args.profile, preferences=args.preferences, baseline=args.baseline)
+            adaptive=args.adaptive, profile=args.profile, preferences=args.preferences, baseline=args.baseline,
+            stance=args.stance)
     except (ValueError, OSError, RuntimeError) as err:
         cli.error(str(err))
 

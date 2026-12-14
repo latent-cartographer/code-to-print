@@ -13,11 +13,11 @@ Deliverables written to --out-dir:
   7. video_meta.json                       Exact seated Y, dimensions & triangle counts for renderer
   8. qa_contact_sheet.png                  6-view clay + Bambu Lab A1 overhang heatmap QA sheet
   9. dfm_report.json                       Watertightness, foot-leveling delta, weight & overhang metrics
- 10. slicer_presets/*.json                 Bambu Studio importable process presets (0.4mm & 0.2mm)
+ 10. slicer_presets/*.json                 Selected process preset (if available)
+ 11. effective_spec.json / preferences.json   Resolved inputs and adaptive planner handoff
 
 Usage:
-  uv run --project ~/.gemini/config/skills/code-to-print python \
-    ~/.gemini/config/skills/code-to-print/scripts/master_for_print.py \
+  uv run python scripts/master_for_print.py \
     raw_3d/model_raw.glb --out-dir outputs/ --height 180 --name "Ultraman Belial"
 """
 
@@ -28,6 +28,8 @@ import json
 import math
 import re
 import shutil
+import tempfile
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
@@ -42,8 +44,13 @@ from skimage import measure
 import trimesh
 
 
+from assembly_geometry import require
+from master_spec import resolve, STYLES
+from master_qc import check_artifact, clear_sockets, clipped_feet, floor_check, layout, sweep
+
 SKILL_ROOT = Path(__file__).resolve().parent.parent
 TEMPLATES_DIR = SKILL_ROOT / "templates"
+MERGE_INSET_MM = 0.8
 
 
 DEFAULT_SPEC: dict[str, Any] = {
@@ -73,32 +80,8 @@ DEFAULT_SPEC: dict[str, Any] = {
         "foot_socket_depth_mm": 2.2,
         "foot_socket_clearance_xy_mm": 0.25,
     },
-    "bambu_studio_recommended": {
-        "tilt_backward_deg": "15-25",
-        "layer_height_mm": 0.12,
-        "wall_loops": 3,
-        "wall_sequence": "inner wall/outer wall",
-        "sparse_infill": "15% gyroid",
-        "support_type": "tree(auto) / tree_slim",
-        "support_threshold_angle_deg": 30,
-        "support_on_build_plate_only": False,
-        "support_top_z_distance_mm": 0.16,
-        "support_interface_top_layers": 2,
-        "overhang_speeds_mm_s": {"3_4": 20, "4_4": 10},
-        "z_hop_mm": 0.4,
-        "brim_mm": 5,
-    },
+    "bambu_studio_recommended": {},
 }
-
-
-def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
-    out = dict(base)
-    for k, v in override.items():
-        if isinstance(v, dict) and isinstance(out.get(k), dict):
-            out[k] = _deep_merge(out[k], v)
-        else:
-            out[k] = v
-    return out
 
 
 def _slugify(name: str) -> str:
@@ -124,6 +107,12 @@ def manifold_to_trimesh(mani: manifold3d.Manifold) -> trimesh.Trimesh:
     verts = np.asarray(m_mesh.vert_properties[:, :3], dtype=np.float64)
     faces = np.asarray(m_mesh.tri_verts, dtype=np.int64)
     out = trimesh.Trimesh(vertices=verts, faces=faces, process=True)
+    faces = out.faces
+    # Float32 conversion can collapse vertices of a sliver after a boolean.
+    keep = ((faces[:, 0] != faces[:, 1]) & (faces[:, 0] != faces[:, 2]) & (faces[:, 1] != faces[:, 2]))
+    if not keep.all():
+        out.update_faces(keep)
+        out.remove_unreferenced_vertices()
     out.fix_normals()
     return out
 
@@ -297,15 +286,17 @@ def audit_foot_leveling(mesh: trimesh.Trimesh) -> dict[str, Any]:
     left = lower[lower[:, 0] < -2.0]
     right = lower[lower[:, 0] > 2.0]
     if len(left) < 10 or len(right) < 10:
-        return {"left_z_min_mm": 0.0, "right_z_min_mm": 0.0, "delta_mm": 0.0, "level_ok": True}
+        return dict(left_z_min_mm=None, right_z_min_mm=None, delta_mm=None, level_ok=None,
+                    status="unknown", reason="insufficient foot samples", tolerance_mm=0.05)
     lz = float(left[:, 2].min())
     rz = float(right[:, 2].min())
     delta = abs(lz - rz)
     return {
         "left_z_min_mm": round(lz, 3),
         "right_z_min_mm": round(rz, 3),
-        "delta_mm": round(delta, 3),
-        "level_ok": bool(delta <= 0.35),
+        "delta_mm": round(delta, 6),
+        "level_ok": bool(delta <= 0.05),
+        "status": "pass" if delta <= 0.05 else "review", "tolerance_mm": 0.05,
     }
 
 
@@ -318,7 +309,7 @@ def auto_level_feet(
     """Apply subtle Y-axis roll correction so left/right planted feet sit dead-level (<= 0.02 mm)."""
     mesh = mesh.copy()
     initial = audit_foot_leveling(mesh)
-    if initial["delta_mm"] <= 0.05 or initial["delta_mm"] > max_delta_to_correct_mm:
+    if initial["level_ok"] is not False or initial["delta_mm"] > max_delta_to_correct_mm:
         return mesh
 
     total_roll_deg = 0.0
@@ -398,6 +389,7 @@ def build_display_base(
     figure_mani: manifold3d.Manifold,
     spec: dict[str, Any],
     style: str = "octagonal",
+    socket_record: dict | None = None,
 ) -> tuple[trimesh.Trimesh, manifold3d.Manifold, trimesh.Trimesh]:
     bspec = spec["display_base"]
     base_h = float(bspec.get("height_mm", 14.0))
@@ -439,14 +431,15 @@ def build_display_base(
 
     # Front orientation V-chevron tab on -Y edge (makes front alignment unambiguous)
     if style != "circular":
+        front = -half_y * math.cos(math.radians(ang_off))
         chevron = manifold3d.CrossSection([
             [
-                [-15.0, -half_y + 2.0],
-                [0.0, -half_y - 5.2],
-                [15.0, -half_y + 2.0],
-                [9.5, -half_y + 4.8],
-                [0.0, -half_y - 0.8],
-                [-9.5, -half_y + 4.8],
+                [-15.0, front + 2.0],
+                [0.0, front - 5.2],
+                [15.0, front + 2.0],
+                [9.5, front + 4.8],
+                [0.0, front - 0.8],
+                [-9.5, front + 4.8],
             ]
         ])
         chevron_3d = manifold3d.Manifold.extrude(chevron, base_h - chamfer - 1.0)
@@ -455,7 +448,9 @@ def build_display_base(
     base = base.translate([foot_cx, foot_cy, 0.0])
 
     # 8-direction Minkowski radial offset cutter for fixed +clearance_xy slip fit
-    fig_sunk = figure_mani.translate([0.0, 0.0, base_h - socket_depth])
+    feet = clipped_feet(figure_mani, socket_depth)
+    floor = base_h - socket_depth
+    fig_sunk = feet.translate([0.0, 0.0, floor])
     cutters = [fig_sunk]
     for k in range(8):
         ang = k * math.pi / 4.0
@@ -463,10 +458,12 @@ def build_display_base(
     cutters.append(fig_sunk.translate([0.0, 0.0, 1.5]))
     socket_cutter = manifold3d.Manifold.batch_boolean(cutters, manifold3d.OpType.Add)
 
-    base_with_sockets = base - socket_cutter
+    base_with_sockets, path = clear_sockets(feet, base - socket_cutter, floor, socket_depth, clearance_xy)
+    if socket_record is not None:
+        socket_record.update(path)
     base_mesh = manifold_to_trimesh(base_with_sockets)
 
-    fig_merged_pos = figure_mani.translate([0.0, 0.0, base_h - 0.8])
+    fig_merged_pos = figure_mani.translate([0.0, 0.0, base_h - MERGE_INSET_MM])
     merged_mesh = manifold_to_trimesh(base + fig_merged_pos)
 
     print(
@@ -527,8 +524,11 @@ def run_dfm_audit(
         "base_volume_cm3": round(base_vol_cm3, 2),
         "estimated_pla_grams_figure": round(vol_cm3 * density * eff_fill, 1),
         "estimated_pla_grams_with_base": round((vol_cm3 + base_vol_cm3) * density * eff_fill, 1),
-        "overhang_warn_percent_gt45deg": round(100.0 * warn_area / total_area, 2),
-        "overhang_critical_percent_gt60deg": round(100.0 * crit_area / total_area, 2),
+        "overhang_warn_deg": warn_deg, "overhang_critical_deg": crit_deg,
+        "overhang_warn_pct": round(100.0 * warn_area / total_area, 2),
+        "overhang_critical_pct": round(100.0 * crit_area / total_area, 2),
+        "overhang_warn_percent_gt45deg": round(100.0 * areas[airborne & (nz < -math.sin(math.radians(45)))].sum()/total_area, 2),
+        "overhang_critical_percent_gt60deg": round(100.0 * areas[airborne & (nz < -math.sin(math.radians(60)))].sum()/total_area, 2),
         "recommended_bambu_studio_settings": spec["bambu_studio_recommended"],
     }
 
@@ -573,6 +573,7 @@ def _render_mesh_panel(
     title: str,
     overhang_mode: bool = False,
     max_faces: int = 28000,
+    warn_deg=45., critical_deg=60.,
 ) -> None:
     ax.set_facecolor("#14171d")
     ax.set_aspect("equal")
@@ -632,8 +633,8 @@ def _render_mesh_panel(
     if overhang_mode:
         nz = normals[:, 2]
         airborne = centroids[:, 2] > 0.8
-        warn = airborne & (nz < -math.sin(math.radians(45.0)))
-        crit = airborne & (nz < -math.sin(math.radians(60.0)))
+        warn = airborne & (nz < -math.sin(math.radians(warn_deg)))
+        crit = airborne & (nz < -math.sin(math.radians(critical_deg)))
         colors[:, 0] = 0.76 * shade
         colors[:, 1] = 0.79 * shade
         colors[:, 2] = 0.83 * shade
@@ -669,22 +670,23 @@ def render_qa_contact_sheet(
     fig, axes = plt.subplots(2, 3, figsize=(15, 10.5), facecolor="#0d1016")
     fig.subplots_adjust(left=0.02, right=0.98, top=0.91, bottom=0.10, wspace=0.05, hspace=0.12)
 
+    warn, crit = report["overhang_warn_deg"], report["overhang_critical_deg"]
     views = [
         (axes[0, 0], figure_mesh, 0.0, 8.0, "01 FRONT", False),
         (axes[0, 1], figure_mesh, 90.0, 8.0, "02 RIGHT SIDE", False),
         (axes[0, 2], figure_mesh, 180.0, 8.0, "03 BACK", False),
         (axes[1, 0], figure_mesh, 270.0, 8.0, "04 LEFT SIDE", False),
-        (axes[1, 1], hero_mesh, 35.0, 18.0, "05 HERO 3/4 + DISPLAY BASE", False),
-        (axes[1, 2], figure_mesh, 25.0, -20.0, "06 A1 OVERHANG MAP (AMBER>45° / RED>60°)", True),
+        (axes[1, 1], hero_mesh, 35.0, 18.0, "05 HERO 3/4", False),
+        (axes[1, 2], figure_mesh, 25.0, -20.0, f"06 OVERHANG MAP (AMBER>{warn:g}° / RED>{crit:g}°)", True),
     ]
     for ax, m, az, el, title, ov in views:
-        _render_mesh_panel(ax, m, az, el, title, overhang_mode=ov)
+        _render_mesh_panel(ax, m, az, el, title, overhang_mode=ov, warn_deg=warn, critical_deg=crit)
 
     dims = report["figure_dimensions_mm"]
-    a1_badge = "PASS" if report["fits_bambu_a1_plate"] else "EXCEEDS 256mm!"
+    a1_badge = "PASS" if report["fits_bambu_a1_plate"] else "EXCEEDS BED!"
     wt_badge = "WATERTIGHT OK" if report["watertight"] else "NON-WATERTIGHT"
     fl = report["foot_leveling"]
-    foot_badge = f"FEET Δ{fl['delta_mm']:.2f}mm ({'OK' if fl['level_ok'] else 'CHECK'})"
+    foot_badge = "FEET UNKNOWN" if fl["level_ok"] is None else f"FEET Δ{fl['delta_mm']:.2f}mm ({'OK' if fl['level_ok'] else 'CHECK'})"
 
     fig.suptitle(
         f"CODE-TO-PRINT DFM QA SHEET  |  {model_name.upper()}  |  {report['printer'].upper()}",
@@ -694,9 +696,9 @@ def render_qa_contact_sheet(
         y=0.965,
     )
     footer = (
-        f"Size: {dims['x']} x {dims['y']} x {dims['z']} mm  |  A1 Plate: {a1_badge}  |  {wt_badge}  |  {foot_badge}  |  "
-        f"{report['figure_triangles']:,} tris  |  Est. PLA: ~{report['estimated_pla_grams_with_base']}g  |  "
-        f"Overhang >45°: {report['overhang_warn_percent_gt45deg']}% (>60°: {report['overhang_critical_percent_gt60deg']}%)"
+        f"Size: {dims['x']} x {dims['y']} x {dims['z']} mm  |  Plate: {a1_badge}  |  {wt_badge}  |  {foot_badge}  |  "
+        f"{report['figure_triangles']:,} tris  |  Est. mass: ~{report['estimated_pla_grams_with_base']}g  |  "
+        f"Overhang >{warn:g}°: {report['overhang_warn_pct']}% (>{crit:g}°: {report['overhang_critical_pct']}%)"
     )
     fig.text(0.5, 0.035, footer, ha="center", va="center", color="#9fb1c6", fontsize=9.5, family="monospace")
 
@@ -774,54 +776,60 @@ def export_deliverables(
     slug: str,
     out_dir: Path,
     copy_presets: bool = True,
+    *,
+    bed=(256, 256, 256),
+    preset=None,
+    artifacts=None,
+    socket_record=None,
 ) -> dict[str, Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
     files: dict[str, Path] = {}
 
-    fig_stl = out_dir / f"{slug}_figure.stl"
-    figure_mesh.export(fig_stl)
-    files["figure_stl"] = fig_stl
+    if artifacts is None:
+        artifacts = {}
 
+    def save(key, suffix, geometries):
+        path = out_dir / f"{slug}_{suffix}"
+        if path.suffix == ".3mf":
+            expected = layout(geometries, bed)
+            scene = trimesh.Scene()
+            for name, (mesh, offset) in expected.items():
+                scene.add_geometry(mesh, geom_name=name, node_name=name,
+                                   transform=trimesh.transformations.translation_matrix(offset))
+            scene.export(path)
+        else:
+            name, mesh = next(iter(geometries.items()))
+            expected = {name:(mesh, np.zeros(3))}
+            mesh.export(path)
+        files[key] = path
+        artifacts[path.name], actual = check_artifact(path, expected, bed)
+        return actual
+
+    figure = {slug+"_figure": figure_mesh}
+    actual_fig = save("figure_stl", "figure.stl", figure)[slug+"_figure"]
     if base_mesh is not None and merged_mesh is not None:
-        base_stl = out_dir / f"{slug}_base_socketed.stl"
-        base_mesh.export(base_stl)
-        files["base_stl"] = base_stl
-
-        sep_scene = trimesh.Scene()
-        sep_scene.add_geometry(figure_mesh, node_name=f"{slug}_figure", geom_name=f"{slug}_figure")
-        base_shifted = base_mesh.copy()
-        offset_y = float(figure_mesh.extents[1] * 0.5 + base_mesh.extents[1] * 0.5 + 14.0)
-        base_shifted.apply_translation([0.0, offset_y, 0.0])
-        sep_scene.add_geometry(base_shifted, node_name=f"{slug}_base", geom_name=f"{slug}_base")
-        sep_3mf = out_dir / f"{slug}_separate_for_painting.3mf"
-        sep_scene.export(sep_3mf)
-        files["separate_3mf"] = sep_3mf
-
-        merged_scene = trimesh.Scene()
-        merged_scene.add_geometry(merged_mesh, node_name=f"{slug}_merged", geom_name=f"{slug}_merged")
-        merged_3mf = out_dir / f"{slug}_merged_onepiece.3mf"
-        merged_scene.export(merged_3mf)
-        files["merged_3mf"] = merged_3mf
+        base = {slug+"_base": base_mesh}
+        actual_base = save("base_stl", "base_socketed.stl", base)[slug+"_base"]
+        if socket_record is not None:
+            depth, floor = socket_record["depth_mm"], socket_record["floor_z_mm"]
+            feet = clipped_feet(trimesh_to_manifold(actual_fig), depth)
+            seat = trimesh_to_manifold(actual_base)
+            socket_record["readback"] = sweep(feet, seat, floor, depth)
+            require(not socket_record["readback"]["hits"], "socket blocked after export")
+            socket_record["readback_missing_floor_mm3"] = floor_check(
+                feet, seat, floor, depth, socket_record["xy_clearance_mm"])
+        save("separate_3mf", "separate_for_painting.3mf", {**figure, **base})
+        save("merged_3mf", "merged_onepiece.3mf", {slug+"_merged": merged_mesh})
     else:
-        fig_scene = trimesh.Scene()
-        fig_scene.add_geometry(figure_mesh, node_name=f"{slug}_figure", geom_name=f"{slug}_figure")
-        fig_3mf = out_dir / f"{slug}_figure.3mf"
-        fig_scene.export(fig_3mf)
-        files["figure_3mf"] = fig_3mf
+        save("figure_3mf", "figure.3mf", figure)
 
-    if copy_presets and TEMPLATES_DIR.exists():
+    if copy_presets and preset is not None:
         presets_out = out_dir / "slicer_presets"
         presets_out.mkdir(parents=True, exist_ok=True)
-        for preset_name in (
-            "bambu_a1_figurine_04mm_process.json",
-            "bambu_a1_figurine_02mm_process.json",
-            "bambu_x2d_figurine_04mm_dual_petg_support_process.json",
-        ):
-            src = TEMPLATES_DIR / preset_name
-            if src.exists():
-                dst = presets_out / preset_name
-                shutil.copy2(src, dst)
-                files[preset_name] = dst
+        dest = presets_out / preset.name
+        shutil.copy2(preset, dest)
+        require(dest.read_bytes() == preset.read_bytes(), "preset copy mismatch")
+        files[preset.name] = dest
 
     for k, p in files.items():
         print(f"[export] {k}: {p} ({p.stat().st_size / 1024:.1f} KB)")
@@ -834,10 +842,13 @@ def main() -> None:
     parser.add_argument("--out-dir", type=Path, required=True, help="Output directory")
     parser.add_argument("--name", type=str, default=None, help="Display model name (default: input stem)")
     parser.add_argument("--spec", type=Path, default=None, help="Optional project print_spec.json")
+    parser.add_argument("--preferences", type=Path, help="Adaptive preferences for --assembly-adaptive")
+    parser.add_argument("--pose", type=Path, help="Required pose for an articulated or adaptive assembly")
+    parser.add_argument("--step-deg", type=float, help="Motion sampling step (1 to 5 degrees)")
     parser.add_argument("--height", type=float, default=None, help="Target figure height in mm (default: 180)")
     parser.add_argument("--up-axis", choices=["auto", "y", "z"], default="auto")
     parser.add_argument("--rotate-z", type=float, default=0.0, help="Rotate around Z axis (degrees)")
-    parser.add_argument("--base-style", choices=["octagonal", "circular", "none"], default="octagonal")
+    parser.add_argument("--base-style", choices=[*STYLES, "octagonal_chamfer", "circular_plinth"])
     parser.add_argument("--remesh", action="store_true", help="Force watertight voxel remesh")
     parser.add_argument("--reinforce-thin", action="store_true", help="Thicken delicate claws/fingers for 0.4mm nozzle")
     parser.add_argument("--no-auto-level", action="store_true", help="Disable automatic subtle Y-roll foot leveling")
@@ -852,64 +863,98 @@ def main() -> None:
     assembly_mode.add_argument("--assembly-plan", type=Path,
                                help="Also split the final millimetre figure STL using a fixed or articulated plan")
     args = parser.parse_args()
-    if (args.assembly_plan and not args.assembly_plan.is_file()) or (
-            (args.assembly_auto or args.assembly_adaptive or args.assembly_articulate or args.assembly_plan) and (args.out_dir / "assembly").exists()):
-        parser.error("check plan path and choose an output path with no assembly/ yet")
+    try:
+        require(not args.out_dir.exists(), "choose a new output directory")
+        if args.preferences and not args.assembly_adaptive:
+            from adaptive_scoring import settings
+            settings(path=args.preferences)  # Validate the preferences exported for a later comparison.
+        require(not (args.pose or args.step_deg is not None) or args.assembly_plan or
+                args.assembly_adaptive or args.assembly_articulate, "--pose/--step-deg require motion planning")
+        for path in (args.input, args.spec, args.preferences, args.pose, args.assembly_plan):
+            if path:
+                require(path.is_file(), f"file not found: {path}")
+        require(math.isfinite(args.rotate_z), "invalid Z rotation")
+        spec, prefs, preset = resolve(DEFAULT_SPEC, TEMPLATES_DIR, args.spec, args.preferences,
+                                      args.height, args.base_style)
+        args.out_dir.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=args.out_dir.parent, prefix=".master-") as tmp:
+            stage = Path(tmp)
+            process(args, spec, prefs, preset, stage)
+            require(not args.out_dir.exists(), "destination changed during mastering")
+            stage.rename(args.out_dir)
+    except (ValueError, OSError, RuntimeError) as err:
+        parser.error(str(err))
+    print(f"[done] Geometry checks complete, slicing and physical verification pending: {args.out_dir}")
 
-    spec = dict(DEFAULT_SPEC)
-    if args.spec and args.spec.exists():
-        spec = _deep_merge(spec, json.loads(args.spec.read_text(encoding="utf-8")))
 
+def process(args, spec, prefs, preset, stage):
+    def write(name, data):
+        path = stage/name
+        path.write_text(json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False)+"\n", encoding="utf-8")
+        return path
+
+    saved_spec = write("effective_spec.json", spec)
+    saved_prefs = write("preferences.json", prefs)
+    from adaptive_scoring import settings
+    settings(path=saved_prefs)
     model_name = args.name or args.input.stem.replace("_", " ").strip()
     slug = _slugify(model_name)
-    target_h = float(args.height or spec["geometry"]["target_height_mm"])
-
-    print(f"[load] Loading {args.input} as '{model_name}' (target height={target_h:.1f} mm)...")
-    raw = keep_largest_components(load_any_mesh(args.input))
+    target_h = float(spec["geometry"]["target_height_mm"])
+    bed = spec["printer"]["build_volume_mm"]
+    # Fail before expensive booleans, even when the bare figure fits.
+    base_spec = spec["display_base"]
+    tallest = target_h + (base_spec["height_mm"] - MERGE_INSET_MM if base_spec["enabled"] else 0.)
+    require(tallest <= bed[2] - 2, f"requested height {tallest:g} mm exceeds usable Z {bed[2]-2:g} mm")
+    print(f"[load] {args.input} as '{model_name}' (target height={target_h:.1f} mm)")
+    loaded = load_any_mesh(args.input)
+    raw = keep_largest_components(loaded)
     mesh = orient_and_scale(raw, args.input, target_h, up_axis=args.up_axis, rotate_z_deg=args.rotate_z)
+    before = audit_foot_leveling(mesh)
     if not args.no_auto_level:
         mesh = auto_level_feet(mesh, target_h)
+    figure, solid, remeshed = ensure_printable_manifold(
+        mesh, spec, force_remesh=args.remesh, reinforce_thin=args.reinforce_thin)
+    if remeshed:
+        figure.apply_scale(target_h / float(figure.extents[2]))
+        solid = trimesh_to_manifold(figure)
+    require(figure.is_volume and figure.body_count == 1 and solid.status() == manifold3d.Error.NoError,
+            "master requires one valid solid after repair")
 
-    figure_mesh, figure_mani, was_remeshed = ensure_printable_manifold(
-        mesh, spec, force_remesh=args.remesh, reinforce_thin=args.reinforce_thin
-    )
-
-    base_mesh: trimesh.Trimesh | None = None
-    merged_mesh: trimesh.Trimesh | None = None
-    if args.base_style != "none" and spec["display_base"].get("enabled", True):
-        base_mesh, _, merged_mesh = build_display_base(figure_mesh, figure_mani, spec, style=args.base_style)
-
-    report = run_dfm_audit(figure_mesh, base_mesh, spec, was_remeshed)
-    args.out_dir.mkdir(parents=True, exist_ok=True)
-    report_path = args.out_dir / "dfm_report.json"
-    report_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
-    print(f"[dfm] Saved DFM report -> {report_path}")
-
-    render_qa_contact_sheet(
-        figure_mesh,
-        merged_mesh if merged_mesh is not None else figure_mesh,
-        report,
-        model_name,
-        args.out_dir / "qa_contact_sheet.png",
-    )
-    files = export_deliverables(
-        figure_mesh,
-        base_mesh,
-        merged_mesh,
-        slug,
-        args.out_dir,
-        copy_presets=not args.no_copy_presets,
-    )
-    export_video_glbs(figure_mesh, base_mesh, spec, model_name, args.out_dir)
+    base = merged = None
+    socket = {}
+    if spec["display_base"]["enabled"]:
+        style = spec["display_base"]["style"]
+        base, _, merged = build_display_base(figure, solid, spec,
+                                            style="circular" if style=="circular_plinth" else "octagonal",
+                                            socket_record=socket)
+    report = run_dfm_audit(figure, base, spec, remeshed)
+    report.update(source_sha256=sha256(args.input.read_bytes()).hexdigest(),
+                  effective_spec_sha256=sha256(saved_spec.read_bytes()).hexdigest(),
+                  preferences_sha256=sha256(saved_prefs.read_bytes()).hexdigest(),
+                  input_bodies=loaded.body_count, retained_bodies=raw.body_count,
+                  nozzle_mm=prefs["nozzle_mm"], density_g_cm3=prefs["density_g_cm3"], material=prefs["material"],
+                  preset_template=preset.name if preset else None, process=prefs["process"],
+                  foot_before=before, artifacts={}, socket_path=socket or None,
+                  production_ready=False, slicing="pending", physical_fit="pending")
+    files = export_deliverables(figure, base, merged, slug, stage, copy_presets=not args.no_copy_presets,
+                                bed=bed, preset=preset, artifacts=report["artifacts"], socket_record=socket)
+    report["fits_bambu_a1_plate"] = all(v["fits"] for v in report["artifacts"].values())
+    report["geometry_status"] = "checked" if report["foot_leveling"]["level_ok"] else "review_foot_contact"
+    report["figure_sha256"] = report["artifacts"][files["figure_stl"].name]["sha256"]
+    write("dfm_report.json", report)
+    render_qa_contact_sheet(figure, merged if merged is not None else figure, report, model_name,
+                            stage/"qa_contact_sheet.png")
+    export_video_glbs(figure, base, spec, model_name, stage)
     if args.assembly_plan or args.assembly_auto or args.assembly_adaptive or args.assembly_articulate:
         from split_for_print import run
-        try:
-            run(files["figure_stl"], args.assembly_plan, args.out_dir / "assembly",
-                spec["printer"]["build_volume_mm"], auto=args.assembly_auto, articulate=args.assembly_articulate,
-                adaptive=args.assembly_adaptive)
-        except (ValueError, OSError, RuntimeError) as err:
-            parser.error(f"assembly failed (whole figure retained): {err}")
-    print("[done] Code-to-Print 3D mastering complete!")
+        run(files["figure_stl"], args.assembly_plan, stage/"assembly", bed,
+            auto=args.assembly_auto, articulate=args.assembly_articulate, adaptive=args.assembly_adaptive,
+            preferences=saved_prefs if args.assembly_adaptive else None,
+            pose_path=args.pose, step=args.step_deg)
+        if args.assembly_adaptive:
+            selection = json.loads((stage/"assembly/selection.json").read_text())
+            for key in ("material", "density_g_cm3", "nozzle_mm", "process"):
+                require(selection[key] == prefs[key], f"adaptive selection lost {key}")
 
 
 if __name__ == "__main__":

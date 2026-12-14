@@ -22,6 +22,8 @@ Usage:
 from __future__ import annotations
 
 import argparse
+from hashlib import sha256
+import json
 from pathlib import Path
 
 import numpy as np
@@ -103,6 +105,60 @@ def clean_sketch(
     return output_path
 
 
+def _four_views(rgb, layout, bg_threshold):
+    """Review ambiguous sheets before exporting any view. Never slice through a foreground."""
+    h, w = rgb.shape[:2]
+    labels, _ = ndimage.label(np.any(rgb < bg_threshold, axis=2), structure=np.ones((3, 3)))
+    areas = np.bincount(labels.ravel())
+    # Suppress dust by area, not erosion, which could hide a thin cropped antenna.
+    min_area = max(16, round(h*w*.002))
+    components = []
+    for cid, (ys, xs) in enumerate(ndimage.find_objects(labels), 1):
+        if areas[cid] >= min_area:
+            components.append((cid, xs.start, ys.start, xs.stop, ys.stop))
+    if len(components) != 4:
+        raise ValueError(f"Review required: found {len(components)} foreground subjects, expected 4. "
+                         "Check for blank views, merged shapes or extra objects.")
+    if layout == "auto":
+        # A wide two-row sheet is still a grid. Wide arm poses can overlap in X within a row.
+        layout = "grid2x2" if sum(y1 <= h//2 for _, _, _, _, y1 in components) == 2 else "row4"
+    if layout == "grid2x2":
+        cells = {}
+        for c in components:
+            _, x0, y0, x1, y1 = c
+            if x0 <= w//2 <= x1 or y0 <= h//2 <= y1:
+                raise ValueError("Review required: foreground touches a grid boundary")
+            cells[(int(y0 > h//2), int(x0 > w//2))] = c
+        if len(cells) != 4:
+            raise ValueError("Review required: blank or ambiguous grid cell")
+        components = [cells[key] for key in sorted(cells)]
+    elif layout == "row4":
+        if max(c[2] for c in components) >= min(c[4] for c in components):
+            raise ValueError("Review required: subjects do not share a single row")
+        components.sort(key=lambda c: c[1]+c[3])
+    else:
+        raise ValueError(f"Unsupported layout: {layout}")
+
+    crops, records, fingerprints = [], [], []
+    for i, (cid, x0, y0, x1, y1) in enumerate(components, 1):
+        if min(x0, y0, w-x1, h-y1) == 0:
+            raise ValueError(f"Review required: view {i} touches the sheet boundary, possible clipping")
+        mask = labels[y0:y1, x0:x1] == cid
+        view = rgb[y0:y1, x0:x1].copy()
+        view[~ndimage.binary_dilation(mask, iterations=3)] = 255
+        crop = Image.fromarray(view)
+        # Compare tightly cropped RGB including interior details, not just outline or mirrored poses.
+        thumb = np.asarray(crop.resize((64, 64), Image.Resampling.BOX), dtype=np.float32)
+        aspect = crop.width/crop.height
+        for j, (prev_aspect, prev_thumb) in enumerate(fingerprints, 1):
+            if abs(aspect/prev_aspect-1) <= .02 and np.mean(np.abs(thumb-prev_thumb)) <= 2:
+                raise ValueError(f"Review required: possible duplicate views {j} and {i}")
+        fingerprints.append((aspect, thumb))
+        crops.append(crop)
+        records.append(dict(source_box_px=[x0, y0, x1, y1], foreground_px=int(areas[cid])))
+    return layout, crops, records
+
+
 def split_turnaround(
     sheet_path: Path,
     out_dir: Path,
@@ -116,79 +172,13 @@ def split_turnaround(
     Uses 2D connected components (not naive quarter-width slicing) and applies a UNIFIED
     global scale factor & identical ground-plane baseline across all 4 views.
     """
-    img = Image.open(sheet_path).convert("RGB")
-    rgb = np.asarray(img)
-    h, w = rgb.shape[:2]
-
-    if layout == "auto":
-        layout = "row4" if (w / max(h, 1)) >= 1.55 else "grid2x2"
-
-    fg = np.any(rgb < bg_threshold, axis=2)
-    fg = ndimage.binary_opening(fg, structure=np.ones((3, 3)))
-
-    raw_crops: list[Image.Image] = []
-    if layout == "row4":
-        labeled, n_comp = ndimage.label(fg)
-        comp_stats = []
-        if n_comp > 0:
-            areas = ndimage.sum(fg, labeled, range(1, n_comp + 1))
-            min_area = max(1500, int(h * w * 0.002))
-            for cid, area in enumerate(areas, start=1):
-                if area >= min_area:
-                    ys, xs = np.where(labeled == cid)
-                    comp_stats.append(
-                        (float(xs.mean()), cid, int(xs.min()), int(xs.max()), int(ys.min()), int(ys.max()))
-                    )
-        comp_stats.sort(key=lambda t: t[0])
-
-        if len(comp_stats) == 4:
-            for _, cid, x0, x1, y0, y1 in comp_stats:
-                pad = 6
-                cx0, cx1 = max(0, x0 - pad), min(w, x1 + pad)
-                cy0, cy1 = max(0, y0 - pad), min(h, y1 + pad)
-                sub_rgb = rgb[cy0:cy1, cx0:cx1].copy()
-                sub_mask = ndimage.binary_dilation(labeled[cy0:cy1, cx0:cx1] == cid, iterations=3)
-                sub_rgb[~sub_mask] = 255
-                raw_crops.append(Image.fromarray(sub_rgb, mode="RGB"))
-        else:
-            pw = w / 4.0
-            for i in range(4):
-                x0, x1 = int(i * pw), int((i + 1) * pw)
-                sub_fg = fg[:, x0:x1]
-                ys, xs = np.where(sub_fg)
-                if len(ys) == 0:
-                    raw_crops.append(img.crop((x0, 0, x1, h)))
-                else:
-                    pad = 6
-                    raw_crops.append(
-                        img.crop((
-                            max(0, x0 + int(xs.min()) - pad),
-                            max(0, int(ys.min()) - pad),
-                            min(w, x0 + int(xs.max()) + pad),
-                            min(h, int(ys.max()) + pad),
-                        ))
-                    )
-    elif layout == "grid2x2":
-        hw, hh = w // 2, h // 2
-        boxes = [(0, 0, hw, hh), (hw, 0, w, hh), (0, hh, hw, h), (hw, hh, w, h)]
-        for bx0, by0, bx1, by1 in boxes:
-            sub_fg = fg[by0:by1, bx0:bx1]
-            ys, xs = np.where(sub_fg)
-            if len(ys) == 0:
-                raw_crops.append(img.crop((bx0, by0, bx1, by1)))
-            else:
-                pad = 6
-                raw_crops.append(
-                    img.crop((
-                        max(bx0, bx0 + int(xs.min()) - pad),
-                        max(by0, by0 + int(ys.min()) - pad),
-                        min(bx1, bx0 + int(xs.max()) + pad),
-                        min(by1, by0 + int(ys.max()) + pad),
-                    ))
-                )
-    else:
-        raise ValueError(f"Unsupported layout: {layout}")
-
+    if not 0 <= margin_ratio < .5 or canvas_size < 8 or not 1 <= bg_threshold <= 255:
+        raise ValueError("Invalid margin, canvas size or background threshold")
+    with Image.open(sheet_path) as source:
+        rgba = source.convert("RGBA")
+        image = Image.new("RGB", rgba.size, "white")
+        image.paste(rgba, mask=rgba.getchannel("A"))
+    layout, raw_crops, records = _four_views(np.asarray(image), layout, bg_threshold)
     max_w = max(c.width for c in raw_crops)
     max_h = max(c.height for c in raw_crops)
     avail = int(canvas_size * (1.0 - 2.0 * margin_ratio))
@@ -197,11 +187,13 @@ def split_turnaround(
 
     names = ["01_front.png", "02_side_a.png", "03_back.png", "04_side_b.png"]
     labels = ["01 FRONT", "02 SIDE A (CHECK L/R)", "03 BACK", "04 SIDE B (CHECK L/R)"]
+    if any((out_dir/name).exists() for name in names+["views_preview.png", "views_qa.json"]):
+        raise ValueError("Existing views detected. Choose a new output directory")
     out_dir.mkdir(parents=True, exist_ok=True)
     saved: list[Path] = []
     normalized_imgs: list[Image.Image] = []
 
-    for name, crop in zip(names, raw_crops):
+    for name, crop, record in zip(names, raw_crops, records):
         new_w = max(1, int(round(crop.width * global_scale)))
         new_h = max(1, int(round(crop.height * global_scale)))
         resized = crop.resize((new_w, new_h), Image.Resampling.LANCZOS)
@@ -211,6 +203,7 @@ def split_turnaround(
         canvas.paste(resized, (ox, oy))
         out_path = out_dir / name
         canvas.save(out_path)
+        record.update(file=name, sha256=sha256(out_path.read_bytes()).hexdigest())
         saved.append(out_path)
         normalized_imgs.append(canvas)
         print(f"[split] Saved {out_path} (crop={crop.size} -> scaled={resized.size}, baseline={baseline_y})")
@@ -234,6 +227,11 @@ def split_turnaround(
 
     strip_path = out_dir / "views_preview.png"
     strip.save(strip_path)
+    report = dict(source_sha256=sha256(sheet_path.read_bytes()).hexdigest(), layout=layout,
+                  canvas_size_px=canvas_size, baseline_y_px=baseline_y, scale=global_scale,
+                  bg_threshold=bg_threshold, views=records, status="pending_visual_review",
+                  manual_checks=["anatomy", "left/right orientation", "ground contact", "silhouette completeness"])
+    (out_dir/"views_qa.json").write_text(json.dumps(report, indent=2)+"\n", encoding="utf-8")
     print(f"[split] Saved annotated preview strip -> {strip_path}")
     print("[split] NOTE: Check 02_side_a.png & 04_side_b.png facing directions before uploading to Hunyuan 3D!")
     return saved
@@ -390,13 +388,11 @@ def main() -> None:
     if args.cmd == "clean":
         clean_sketch(args.input, args.output, canvas_size=args.size, ink_cutoff=args.ink_cutoff)
     elif args.cmd == "split":
-        split_turnaround(
-            args.input,
-            args.out_dir,
-            layout=args.layout,
-            canvas_size=args.size,
-            bg_threshold=args.bg_threshold,
-        )
+        try:
+            split_turnaround(args.input, args.out_dir, layout=args.layout, canvas_size=args.size,
+                             bg_threshold=args.bg_threshold)
+        except (ValueError, OSError) as exc:
+            parser.error(str(exc))
     elif args.cmd == "anatomy-qa":
         generate_anatomy_qa(
             args.input,

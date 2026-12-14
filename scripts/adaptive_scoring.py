@@ -8,6 +8,7 @@ import math
 import numpy as np
 
 from assembly_geometry import keys, number, positive, require, vector
+from joint_acceptance import validate_inputs
 
 METRICS = ("motion", "load", "printability", "seam", "assembly", "fit")
 PROFILES = {
@@ -25,7 +26,11 @@ FIXED = ("peg", "d_peg", "dowel", "magnet")
 def settings(profile=None, path=None):
     raw = json.loads(Path(path).read_text(encoding="utf-8")) if path is not None else {}
     keys(raw, [], ["profile", "material", "density_g_cm3", "nozzle_mm", "radial_clearance_mm",
-                   "allow_hardware", "required", "targets", "holding_nmm", "weights", "min_hold_ratio"])
+                   "allow_hardware", "required", "targets", "holding_nmm", "weights", "min_hold_ratio",
+                   "process", "holding_evidence", "search_budget"])
+    validate_inputs(raw)
+    if "search_budget" in raw:
+        require(type(raw["search_budget"]) is int and raw["search_budget"] > 0, "invalid search_budget")
     profile = profile if profile is not None else raw.get("profile", "balanced")
     require(isinstance(profile, str) and profile in PROFILES, "invalid profile")
     weights = raw.get("weights", dict(zip(METRICS, PROFILES[profile])))
@@ -61,7 +66,9 @@ def settings(profile=None, path=None):
                 custom_weights="weights" in raw, density_g_cm3=density, nozzle_mm=nozzle,
                 material=material, radial_clearance_mm=gap, min_hold_ratio=ratio,
                 allow_hardware=hardware, required=raw.get("required", {}),
-                targets=raw.get("targets", {}), holding_nmm=raw.get("holding_nmm", {}))
+                targets=raw.get("targets", {}), holding_nmm=raw.get("holding_nmm", {}),
+                process=raw.get("process", {}), holding_evidence=raw.get("holding_evidence", {}),
+                **({"search_budget": raw["search_budget"]} if "search_budget" in raw else {}))
 
 
 def targets_for(name):
@@ -98,13 +105,16 @@ def clamp(x):
     return min(1., max(0., float(x)))
 
 
-def scores(cfg, kind, info, target, ranges, torque, measured, surfaces, removed, section, wall):
+def scores(cfg, kind, info, target, ranges, torque, measured, surfaces, removed, section, wall, *,
+           provisional=False, defer_motion=False):
     moving = kind in MOVING
     motion = coverage(target, ranges)
-    require(not moving or motion > 0, "no useful travel on requested axes")
-    # 5 N mm is a scoring scale, never a promised capacity. A measured value
-    # replaces this prior and becomes a hard limit including the requested margin.
+    require(defer_motion or not moving or motion > 0, "no useful travel on requested axes")
+    # Direct comparisons can assume a finished assembly. During planning the
+    # downstream geometry, print orientations and evidence are not final yet.
     if measured is not None:
+        require(measured > 0, "measured holding torque below requested margin (zero)")
+    if measured is not None and not provisional:
         require(measured >= torque*cfg["min_hold_ratio"], "measured holding torque below requested margin")
         load = 1.
     elif moving:

@@ -1,4 +1,4 @@
-"""V4. Compare actual geometry on the same cut, then verify the complete assembly."""
+"""V4.1. Compare actual geometry on the same cut, then verify the complete assembly."""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -7,9 +7,10 @@ from pathlib import Path
 
 import numpy as np
 
-from adaptive_scoring import MOVING, check_policy, scores, settings, targets_for
+from adaptive_scoring import MOVING, check_policy, coverage, scores, settings, targets_for
 from articulated_build import moving_cut, pivot_choices, pivot_cut
-from articulated_motion import analyze, analyze_joint, neutral_check, scene_parts
+from articulated_motion import LIMITS, analyze, analyze_joint, check_pose, neutral_check, scene_parts
+from joint_acceptance import holding_gate
 from assembly_geometry import Assembly, build, check_part, frame, number, positive, require, vector
 from assembly_orientation import rank, recommend
 from assembly_planner import propose
@@ -24,7 +25,11 @@ def initial(source, bed, regions, wall, magnetic, baseline):
     regions = tuple(regions)
     regular = [r for r in regions if r != "shoulders"]
     if regular:
-        _, fixed, report = propose(source, bed, regions=regular, wall=wall, magnetic=magnetic,
+        # The fixed landmark skeleton may still be split at the shoulders or
+        # have long pegs replaced by shorter pivots. Check the real bed at finish.
+        lo, hi = np.array(source.bounding_box()).reshape(2, 3)
+        provisional_bed = np.maximum(bed, np.linalg.norm(hi-lo)+32).tolist()
+        _, fixed, report = propose(source, provisional_bed, regions=regular, wall=wall, magnetic=magnetic,
                                    allow_empty="shoulders" in regions)
     else:
         require("shoulders" in regions and not magnetic, "invalid regions")
@@ -113,24 +118,36 @@ def construct(a, cut, kind, diameter, wall, cfg):
     raise ValueError(str(last))
 
 
-def compare(a, cut, cfg, section, wall, usable, step):
+def compare(a, cut, cfg, section, wall, usable, step, *, pose=None, provisional=False, later_cuts=False):
+    """A standalone comparison can use the current mass as final. A search must defer it."""
     child, parent = cut["child"], cut["parent"]
     target = cfg["targets"].get(child, targets_for(child))
     measured = cfg["holding_nmm"].get(child, {})
     rows, options = [], []
     choices = list(proposals(cut))
-    require(measured.keys() <= {id_ for id_, kind, d in choices if kind in MOVING},
-            f"{child}: unknown candidate in holding_nmm")
+    evidence = cfg["holding_evidence"].get(child, {})
+    known = {id_ for id_, kind, d in choices if kind in MOVING}
+    require(measured.keys() <= known, f"{child}: unknown candidate in holding_nmm")
+    require(evidence.keys() <= known, f"{child}: unknown candidate in holding_evidence")
+    require(not measured.keys() & evidence.keys(), f"{child}: duplicate holding records")
+    requested = (pose or {}).get(child, {})
     for id_, kind, diameter in choices:
         row = dict(id=id_, type=kind, status="rejected", reason="")
         rows.append(row)
         try:
             check_policy(cfg, child, kind, cut["joints"] if kind not in MOVING else [{"type": kind}])
+            axes = LIMITS.get(kind, {})
+            for axis, angle in requested.items():
+                require(axis in axes, f"{child}: requested pose needs axis {axis}")
+                lo, hi = axes[axis]
+                require(lo <= angle <= hi, f"{child}: requested angle exceeds {axis} scan horizon")
+            if kind in MOVING:
+                require(axes.keys() & target.keys(), "no useful travel on requested axes")
             trial, proposed = construct(a, cut, kind, diameter, wall, cfg)
             info = trial.cuts[-1]["joints"][0]
             torque, ranges = 0., {}
             if kind in MOVING:
-                result = analyze_joint(trial, child, step, cfg["density_g_cm3"])
+                result = analyze_joint(trial, child, step, cfg["density_g_cm3"], provisional=later_cuts)
                 ranges = {axis["label"]: [axis["min_deg"], axis["max_deg"]] for axis in result["axes"]}
                 torque = result["holding"]["gravity_bound_nmm"]
             row.update(diameter_mm=info["diameter_mm"], ranges_deg=ranges, gravity_nmm=torque,
@@ -143,9 +160,19 @@ def compare(a, cut, cfg, section, wall, usable, step):
                 local_section = dict(area_mm2=section_area(a.parts[parent], proposed))
             removed = max(0., a.parts[parent].volume() - trial.parts[parent].volume()
                           - trial.parts[child].volume())
-            surfaces = [rank(trial, part, usable)["selected"] for part in (parent, child)]
+            surfaces = []
+            for part in (parent, child):
+                try:
+                    surfaces.append(rank(trial, part, usable)["selected"])
+                except ValueError:
+                    if not later_cuts:
+                        raise
+                    # A later cut can turn oversized stock into bed-sized parts.
+                    surfaces.append(rank(trial, part, np.full(3, np.inf))["selected"])
+                    row.setdefault("deferred_bed_fit", []).append(part)
             score, metrics = scores(cfg, kind, info, target, ranges, torque, measured.get(id_),
-                                    surfaces, removed, local_section, wall)
+                                    surfaces, removed, local_section, wall,
+                                    provisional=provisional, defer_motion=later_cuts)
             row.update(status="ok", score=score, metrics=metrics, removed_mm3=round(removed, 4),
                        section_mm2=local_section["area_mm2"], print_estimates=surfaces)
             options.append((row, proposed, trial))
@@ -165,8 +192,13 @@ def section_area(solid, cut):
         np.array(s.bounds()).reshape(2, 2), axis=0))).area())
 
 
+class SearchExhausted(RuntimeError):
+    """The bounded planner does not know whether a feasible combination exists."""
+
+
 def plan_adaptive(source, bed, *, regions, wall, magnetic, step, profile=None,
-                  preferences=None, baseline=None):
+                  preferences=None, baseline=None, pose=None, source_hash=None,
+                  validate_export=None):
     cfg = settings(profile, preferences)
     require(1 <= number(step, "step_deg") <= 5, "step_deg must be between 1 and 5")
     usable = vector(bed, 3, "build_volume_mm") - [16, 16, 0]
@@ -176,7 +208,15 @@ def plan_adaptive(source, bed, *, regions, wall, magnetic, step, profile=None,
     wall = positive(fixed.get("min_wall_mm", 1.2), "min_wall_mm")
     cuts = fixed["cuts"]
     names = {cut["child"] for cut in cuts}
-    for key in ("targets", "required", "holding_nmm"):
+    if pose is not None:
+        require(isinstance(pose, dict) and pose.keys() <= names, "unknown pose target")
+        for angles in pose.values():
+            require(isinstance(angles, dict) and angles.keys() <= set("XYZ"), "unknown rotation axis")
+            for angle in angles.values():
+                number(angle, "pose angle")
+        pose = {part: {k: v for k, v in angles.items() if v}
+                for part, angles in pose.items() if any(angles.values())}
+    for key in ("targets", "required", "holding_nmm", "holding_evidence"):
         require(cfg[key].keys() <= names, f"{key} names absent parts: {sorted(cfg[key].keys()-names)}")
     if magnetic:
         for child in names:
@@ -188,23 +228,51 @@ def plan_adaptive(source, bed, *, regions, wall, magnetic, step, profile=None,
     # Score one interface at a time with previous choices present. If a winner
     # prevents a downstream cut or final motion, try its next ranked alternative.
     visits = 0
+    budget = cfg.get("search_budget", max(24, 3*len(cuts)))
+    history = []
+    lo, hi = np.array(source.bounding_box()).reshape(2, 3)
+
+    def finish(a, selected, decisions, holding):
+        # All downstream cuts can change mass, clearance and print orientation.
+        # Every final check is inside the search so a failed combination backtracks.
+        analysis = analyze(a, step, holding, density=cfg["density_g_cm3"], allow_fixed=True)
+        for motion in analysis["motion"]:
+            child = motion["child"]
+            target = cfg["targets"].get(child, targets_for(child))
+            ranges = {x["label"]: [x["min_deg"], x["max_deg"]] for x in motion["axes"]}
+            require(coverage(target, ranges) > 0, f"{child}: no useful travel on requested axes")
+        if pose is not None:
+            analysis["pose"] = check_pose(a, analysis, pose)
+        rotations, orientations = recommend(a, bed)
+        plan = dict(version=4, expected_size_mm=(hi-lo).round(5).tolist(), min_wall_mm=wall, cuts=selected,
+                    print_rotations_deg=rotations, holding_nmm=holding, step_deg=step,
+                    **{k: cfg[k] for k in ("material", "density_g_cm3", "nozzle_mm", "min_hold_ratio",
+                                         "process", "holding_evidence")})
+        if source_hash is not None:
+            plan["source_sha256"] = source_hash
+        if pose is not None:
+            plan["requested_pose"] = pose
+        gate = holding_gate(a, plan, analysis)
+        for child, entry in gate["joints"].items():
+            require(entry["status"] != "fail", f"{child}: measured torque below margin in final assembly")
+        analysis["holding_gate"] = gate
+        if validate_export is not None:
+            validate_export(a, plan)
+        return a, plan, decisions, orientations, analysis
 
     def choose(a, index, selected, decisions, holding):
         nonlocal visits
         if index == len(cuts):
-            analysis = analyze(a, step, holding, density=cfg["density_g_cm3"], allow_fixed=True)
-            for m in analysis["motion"]:
-                h = m["holding"]
-                if h["measured_nmm"] is not None:
-                    require(h["measured_nmm"] >= cfg["min_hold_ratio"]*h["gravity_bound_nmm"],
-                            f'{m["child"]}: measured torque below margin in final assembly')
-            return a, selected, decisions, holding, analysis
+            return finish(a, selected, decisions, holding)
+        if visits >= budget:
+            reason = history[-1]["reason"] if history else "not all cuts visited"
+            raise SearchExhausted(f"combination search limit reached ({budget} nodes), feasibility unknown. "
+                                  f"Increase search_budget or narrow --regions. Last issue: {reason}")
         visits += 1
-        if visits > max(24, 3*len(cuts)):
-            raise RuntimeError("combination search limit reached, narrow --regions or required types")
         cut = cuts[index]
         name = cut["child"]
-        decision, options = compare(a, cut, cfg, by_name.get(name, {}), wall, usable, step)
+        decision, options = compare(a, cut, cfg, by_name.get(name, {}), wall, usable, step,
+                                    pose=pose, provisional=True, later_cuts=index+1 < len(cuts))
         for row, resolved, trial in options:
             readings = holding.copy()
             if row["measured_nmm"] is not None:
@@ -213,16 +281,13 @@ def plan_adaptive(source, bed, *, regions, wall, magnetic, step, profile=None,
                 return choose(trial, index+1, selected+[resolved],
                               decisions+[dict(decision, selected=row["id"])], readings)
             except ValueError as err:
+                history.append(dict(child=name, candidate=row["id"], reason=str(err)[:500]))
                 row.update(status="rejected", reason="incompatible downstream: " + str(err)[:200])
         reasons = " | ".join(f'{r["id"]}: {r["reason"]}' for r in decision["candidates"])
         raise ValueError(f"{name}: no feasible candidate ({reasons})")
 
-    assembly, selected, decisions, measured, analysis = choose(Assembly({"body": source}), 0, [], [], {})
-    rotations, orientations = recommend(assembly, bed)
+    assembly, plan, decisions, orientations, analysis = choose(Assembly({"body": source}), 0, [], [], {})
     selection = dict(version=4, **cfg, step_deg=step, min_wall_mm=wall, decisions=decisions,
-                     skipped=skipped, nodes_visited=visits)
-    lo, hi = np.array(source.bounding_box()).reshape(2, 3)
-    plan = dict(version=4, expected_size_mm=(hi-lo).round(5).tolist(), min_wall_mm=wall, cuts=selected,
-                print_rotations_deg=rotations, density_g_cm3=cfg["density_g_cm3"], holding_nmm=measured)
+                     skipped=skipped, nodes_visited=visits, backtracks=history, search_limit=budget)
     return assembly, plan, dict(selection=selection, orientations=orientations,
                                  landmarks=landmarks, skipped=skipped), analysis

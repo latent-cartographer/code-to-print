@@ -9,7 +9,7 @@ import numpy as np
 from scipy.ndimage import distance_transform_edt
 
 from assembly_geometry import Assembly, check_part, positive, require
-from assembly_landmarks import DEFAULT, REGIONS, align_limb, scan
+from assembly_landmarks import DEFAULT, REGIONS, align_limb, scan, sections, nearest, measure
 
 
 def stock_grid(local, center, width, start, end):
@@ -130,9 +130,28 @@ def attempt(assembly, hit, parent, child, sign, height, wall, magnetic):
 
 def variants(source, choices, height):
     for hit in choices[:12]:
+        if hit.score < .50:
+            break
         if hit.region in ("knees", "wrists") and hit.score >= .5:
             yield from align_limb(source, hit, height)
         yield hit
+    # The coarse waist grid can coincide with the tip of a hanging hand. Before
+    # reversing the waist hierarchy, resample the lower edge of the same valley.
+    usable = [h for h in choices[:12] if h.region == "waist" and h.score >= .50]
+    if usable:
+        edge = min(usable, key=lambda h:h.section.center[2])
+        step = height/200
+        for shift in (.25, .5, .75):
+            levels = edge.section.center[2] + step*(np.arange(-10, 11)-shift)
+            rows = sections(source, edge.basis, levels, .00035*height**2)
+            sec = nearest(rows[10], edge.section, .02*height)
+            if sec is not None:
+                prior = abs(levels[10]-source.bounding_box()[2]-.55*height)/(.20*height)
+                candidate = measure(rows,10,sec,edge.basis,"waist",height,prior)
+                if candidate and candidate.score >= .50:
+                    yield candidate
+    if choices and choices[-1].score < .50:
+        yield choices[-1]
 
 
 def propose(source, bed, *, regions=DEFAULT, wall=1.2, magnetic=False, allow_empty=False):
