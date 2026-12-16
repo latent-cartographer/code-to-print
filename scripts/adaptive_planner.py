@@ -1,4 +1,4 @@
-"""V4.2. Compare actual geometry on the same cut, then verify the complete assembly."""
+"""V4.3. Compare actual geometry on the same cut, then verify the complete assembly."""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -196,6 +196,18 @@ class SearchExhausted(RuntimeError):
     """The bounded planner does not know whether a feasible combination exists."""
 
 
+def support_constraints(cfg, names, pose):
+    """Only supporting links that actually exist may receive inferred constraints."""
+    explicit = set(pose or {})
+    for field in ("required", "targets", "holding_evidence", "holding_nmm"):
+        explicit.update(cfg.get(field, {}))
+    if not cfg.get("static_supports"):
+        return {}
+    supports = {n for n in names if n in ("torso", "lower") or n.startswith("shin_")}
+    # With no upper-chain candidate, leave support motion available to the planner.
+    return {n: "fixed" for n in sorted(supports - explicit)} if names - supports else {}
+
+
 def plan_adaptive(source, bed, *, regions, wall, magnetic, step, profile=None,
                   preferences=None, baseline=None, pose=None, source_hash=None,
                   validate_export=None):
@@ -218,6 +230,9 @@ def plan_adaptive(source, bed, *, regions, wall, magnetic, step, profile=None,
                 for part, angles in pose.items() if any(angles.values())}
     for key in ("targets", "required", "holding_nmm", "holding_evidence"):
         require(cfg[key].keys() <= names, f"{key} names absent parts: {sorted(cfg[key].keys()-names)}")
+    inferred = support_constraints(cfg, names, pose)
+    if inferred:
+        cfg["required"] = {**inferred, **cfg["required"]}
     if magnetic:
         for child in names:
             if child.startswith("hand_"):
@@ -287,7 +302,7 @@ def plan_adaptive(source, bed, *, regions, wall, magnetic, step, profile=None,
         raise ValueError(f"{name}: no feasible candidate ({reasons})")
 
     assembly, plan, decisions, orientations, analysis = choose(Assembly({"body": source}), 0, [], [], {})
-    selection = dict(version=4, **cfg, step_deg=step, min_wall_mm=wall, decisions=decisions,
+    selection = dict(version=4, **cfg, inferred_supports=inferred, step_deg=step, min_wall_mm=wall, decisions=decisions,
                      skipped=skipped, nodes_visited=visits, backtracks=history, search_limit=budget)
     return assembly, plan, dict(selection=selection, orientations=orientations,
                                  landmarks=landmarks, skipped=skipped), analysis

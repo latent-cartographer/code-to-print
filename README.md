@@ -1,10 +1,21 @@
-# Code-to-Print V4.2
+# Code-to-Print V4.3
 
-[4.2 快速开始与验收](references/workflow42.md) · [基础操作](references/workflow41.md) · [使用说明](SKILL.md) · [关节实测](references/holding_v41.md)
+[4.3 自动重切](references/workflow43.md) · [旧项目复核](references/workflow42.md) · [基础操作](references/workflow41.md) · [使用说明](SKILL.md) · [关节实测](references/holding_v41.md)
 
-从本地模型生成可核验的打印候选、关节方案、切片证据与可选展示视频。本版独立于 V4.0、V4.1，保留旧版与旧项目。
+从本地模型生成可核验的打印候选、关节方案、切片证据与可选展示视频。本版独立于 V4.0、V4.1、V4.2，保留旧版与旧项目。
 
-## V4.2 新增功能
+## V4.3 默认可动流程
+
+```sh
+./ctp run model.glb --goals motion --out-dir new_kit
+./ctp verify new_kit --deep
+```
+
+- 只输入原始模型即可从本次母模解算球面分界，按关节组合候选。遇到姿态回退，定位关节链、重新选择球心与边界并复验整模。自动重切需要 C++17。
+- 原位、动作、外观偏差和冲突复核记录随项目保存。打开 new_kit/index.html。通过后优先使用 revision/parts 和 revision/plates。未做切片时只有选用几何。不能据此承诺实物摩擦、强度与持姿。
+- 用 --seams require 要求通过重切。用 --seams screen 单独比较基础套件。旧盘补打继续采用显式配方与旧盘验真流程。
+
+## 保留的 V4.2 功能
 
 - 比较母模、旧件和候选分件的局部后退、前凸、新增轮廓，按原轮廓与球面重新选切口。
 - 按旧姿态逐样本复测，跟踪轴心、手掌轨迹、装配路径和负载。以实际旧 3MF 复查补打与复用件。
@@ -60,7 +71,7 @@ code-to-print/
 ## 安装与环境初始化 / Installation
 
 ```bash
-# 在 V4.2 源码根目录执行
+# 在 V4.3 源码根目录执行
 uv sync --frozen --python 3.11
 npm ci --omit=dev
 ./ctp doctor

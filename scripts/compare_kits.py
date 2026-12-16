@@ -65,7 +65,7 @@ def merge_prefs(master, raw):
     return effective
 
 
-def candidates(root, goals, recipe=None, step=1, stance="biped", pose=None):
+def candidates(root, goals, recipe=None, step=1, stance="biped", pose=None, *, auto_motion=False):
     from split_for_print import run
     from orientation_variants import alternative
     src,bed,prefs=master_files(root)
@@ -80,6 +80,9 @@ def candidates(root, goals, recipe=None, step=1, stance="biped", pose=None):
     # keep the same hard requirements, including target poses.
     if recipe is None:
         recipe={'A':{},'D':{'regions':['waist','neck','wrists','shoulders']},'E':{'orient_from':'A'}}
+        if auto_motion:
+            from automatic_seams import planning_preferences
+            recipe={'Auto':{'preferences':planning_preferences(prefs,stance)},**recipe}
     require(isinstance(recipe,dict) and recipe,'expected a non-empty design map')
     rejects={}
     completed=[]

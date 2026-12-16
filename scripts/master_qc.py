@@ -140,3 +140,32 @@ def layout(geometries, bed):
         result[name] = (mesh, offset)
         cursor += mesh.extents[axis]+14
     return result
+
+
+def resolve_deck_voids(fused, deck, max_height):
+    """Fill only enclosed negative shells made when the stand seals a concave sole.
+
+    The outer shell is returned verbatim. This never deletes a floating component,
+    touches the separate figure/socket, or closes a user-supplied internal cavity.
+    """
+    require(fused.status()==md.Error.NoError and fused.volume()>0,'invalid fused model')
+    shells=fused.decompose()
+    record=dict(filled_mm3=0.,cavities=[])
+    if len(shells)==1:return fused,record
+    outside=[p for p in shells if p.volume()>0]
+    require(len(outside)==1,'fused base has disconnected positive solids')
+    outer=outside[0]
+    for p in shells:
+        if p is outer:continue
+        b=p.bounding_box()
+        require(p.volume()<0 and abs(b[2]-deck)<=POSITION_EPS and b[5]<=deck+max_height+POSITION_EPS,
+                'enclosed shell is outside the sole/deck contact zone')
+        record['cavities'].append(dict(bounds_mm=list(b),volume_mm3=-p.volume()))
+    total=sum(row['volume_mm3'] for row in record['cavities'])
+    require(abs(outer.volume()-fused.volume()-total)<=SOCKET_EPS and
+            abs((outer-fused).volume()-total)<=SOCKET_EPS and
+            abs((fused-outer).volume())<=SOCKET_EPS and
+            np.allclose(outer.bounding_box(),fused.bounding_box(),rtol=0,atol=POSITION_EPS),
+            'cannot isolate the enclosed deck cavities without altering the exterior')
+    record['filled_mm3']=total
+    return outer,record

@@ -27,8 +27,9 @@ def settings(profile=None, path=None):
     raw = json.loads(Path(path).read_text(encoding="utf-8")) if path is not None else {}
     keys(raw, [], ["profile", "material", "density_g_cm3", "nozzle_mm", "radial_clearance_mm",
                    "allow_hardware", "required", "targets", "holding_nmm", "weights", "min_hold_ratio",
-                   "process", "holding_evidence", "search_budget"])
+                   "process", "holding_evidence", "search_budget", "static_supports"])
     validate_inputs(raw)
+    require(type(raw.get("static_supports", False)) is bool, "static_supports must be boolean")
     if "search_budget" in raw:
         require(type(raw["search_budget"]) is int and raw["search_budget"] > 0, "invalid search_budget")
     profile = profile if profile is not None else raw.get("profile", "balanced")
@@ -68,6 +69,7 @@ def settings(profile=None, path=None):
                 allow_hardware=hardware, required=raw.get("required", {}),
                 targets=raw.get("targets", {}), holding_nmm=raw.get("holding_nmm", {}),
                 process=raw.get("process", {}), holding_evidence=raw.get("holding_evidence", {}),
+                **({"static_supports": raw["static_supports"]} if "static_supports" in raw else {}),
                 **({"search_budget": raw["search_budget"]} if "search_budget" in raw else {}))
 
 

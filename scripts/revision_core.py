@@ -31,7 +31,7 @@ def backend():
     compiler = shutil.which('clang++') or shutil.which('g++')
     require(compiler, 'revision comparison requires a C++17 compiler')
     src = ROOT/'scripts/native'
-    with tempfile.TemporaryDirectory(prefix='ctp42-build-') as d:
+    with tempfile.TemporaryDirectory(prefix='ctp43-build-') as d:
         out = Path(d)/'revision.so'
         subprocess.run([compiler, '-std=c++17', '-O3', '-fPIC', '-pthread',
                         '-dynamiclib' if sys.platform == 'darwin' else '-shared',

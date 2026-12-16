@@ -154,7 +154,7 @@ def generate(root,studio,prior,work,previous_reprint=None):
     for key,meshes in groups.items():
         print('[revision] native A1 project',key,len(meshes),flush=True)
         layers={n:overrides[owners.get(n,n)]for n in meshes if owners.get(n,n) in overrides}
-        file=plates/('A1-v4.2-'+key+'.3mf')
+        file=plates/('A1-v4.3-'+key+'.3mf')
         layout=None
         if key=='full' and old:
             layout={n:(p['mesh'].bounds.mean(axis=0)+p['translation'])[:2] for n,p in old.items()}

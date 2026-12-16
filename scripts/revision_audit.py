@@ -4,6 +4,7 @@ from __future__ import annotations
 import numpy as np
 from pathlib import Path
 
+from automatic_seams import reference_profile
 from assembly_geometry import require
 from compare_kits import master_files
 from revision_core import (digest,identity,joints,local_shas,read,save,transforms,validate_spec)
@@ -63,7 +64,8 @@ def audit_film(d,deep=False):
         file=folder/v['file']
         length=660 if key=='showcase' else 1440
         cuts=list(PRODUCT_CUTS[:-1]) if length==660 else [*CAMERA_CUTS[:-1],*[780+x for x in PRODUCT_CUTS[:-1]]]
-        require(v['file']=='A1-v4.2-'+key+'.mp4' and digest(file)==v['sha256'] and
+        prefix='A1-v4.2-' if read(d.parent/'task.json')['version']=='4.2.0' else 'A1-v4.3-'
+        require(v['file']==prefix+key+'.mp4' and digest(file)==v['sha256'] and
                 digest(file.with_suffix('.jpg'))==v['sample_sheet_sha256'] and v['render_match']
                 and v['decoded_frames']==length and v['all_pts_valid'] and v['cut_frames']==cuts
                 and v['min_inner_rms']>1.e-5 and v['audio_peak']<1.,'movie fails QA')
@@ -84,6 +86,12 @@ def audit(root,deep=False,seal=False):
     winner=check['winner']
     w=candidates[winner]
     old=candidates['flat']
+    legacy=task.get('version')=='4.2.0'
+    if not legacy:
+        tests=restore_suites(d,a,cfg,candidates,check)
+        require(all(r['status']=='rejected' or r.get('grid',{}).get('lost',0)==0 and
+                    r.get('challenge',{}).get('lost',0)==0 for r in candidates.values()),
+                'a regressing candidate was admitted')
     changes=read(d/'changes.json')
     current=local_shas(d/'parts',a)
     valid={k:v['ranking'] for k,v in candidates.items() if v['status'] in ('eligible','selected')}
@@ -121,6 +129,10 @@ def audit(root,deep=False,seal=False):
     summary=dict(winner=winner,pose_count=w['grid']['samples'],preserved=w['grid']['retained'],
                  lost=w['grid']['lost'],reprint=changes['reprint'],reuse=changes['reuse'],
                  physical_hold='pending',production_ready=False)
+    if not legacy:
+        summary.update(passed=w['grid']['passed'],challenge={k:w['challenge'][k] for k in
+            ('samples','baseline_passed','passed','retained','lost','gained')},
+            exact_rechecks=sum(len(v['samples']) for v in read(d/'recovered.json').values()))
     if task['revision_sliced']:
         from revision_print import verify_print
         stages=verify_print(root)
@@ -154,6 +166,18 @@ def audit(root,deep=False,seal=False):
                 prior_sha256=task.get('prior_sha256'),selected=winner,rig=transforms(a),parts=current,
                 comparison_sha256=digest(d/'candidates.json'),pose_sha256=digest(d/'pose.json'),
                 grid_sha256=check['grid_sha256'],reuse_sha256=digest(d/'changes.json'))
+    if not legacy:
+        from seam_preview import verify as verify_preview
+        verify_preview(d,a,old,w)
+        shared['appearance_sha256']=digest(d/'appearance.json')
+        from clearance_relief import verify
+        shared['clearance_sha256']=verify(d,a,task,candidates,check)
+        margin=read(d/'clearance.json')['final']
+        summary['clearance_mm']={n:item['minimum_mm'] for n,item in margin['links'].items()}
+        shared.update(challenge_sha256=check['challenge_sha256'],recovered_sha256=check['recovered_sha256'],
+                      decision_sha256=digest(d/'search.json'))
+        if (root/'automatic.json').is_file():
+            shared['automatic_sha256']=digest(root/'automatic.json')
     if task.get('prior_reprint_sha256'):shared['previous_patch']=read(d/'previous-reprint.json')
     if task['revision_sliced']:shared['print_jobs']=binding(d)['plates']
     if task['revision_film']:shared['video']=read(d/'film/qa.json')
@@ -162,6 +186,47 @@ def audit(root,deep=False,seal=False):
     if deep:replay_geometry(root)
     summary['identity_sha256']=digest(d/'identity.json')
     return summary
+
+def restore_suites(d,data,cfg,records,check):
+    from pose_challenge import suites
+    from seam_repair import local_frontier
+    from revision_core import identity
+    tests=suites(d,data,cfg)
+    recovered=read(d/'recovered.json')
+    require(digest(d/'recovered.json')==check['recovered_sha256'] and
+            set(recovered)<=set(g.key for g in tests),'changed counterexample log')
+    chosen=records[check['winner']]
+    for suite in tests:
+        key=suite.key
+        suite.restore(records['flat'][key],chosen[key],check[key+'_sha256'])
+        failed=set()
+        for k,v in records.items():
+            ev=v.get(key)
+            if not ev or k=='flat':continue
+            require(ev['lost']==len(ev['lost_poses']) and ev['samples']==len(suite.baseline)
+                    and ev['baseline_passed']==int((~suite.baseline).sum())
+                    and (ev['lost']==0 or v['status']=='rejected'),'ambiguous failure log')
+            for row in ev['lost_poses']:
+                i=row['sample']
+                require(type(i) is int and 0<=i<len(suite.baseline) and not suite.baseline[i] and
+                        row['angles']=={n:angle[i].tolist() for n,angle in suite.angles.items()}
+                        and row['intersections'], 'incorrect counterexample angles or baseline')
+                failed.add(i)
+        require((key in recovered)==bool(failed),'missing or spurious exact counterexample checks')
+        if failed:
+            ids=sorted(failed)
+            rec=recovered[key]
+            require(rec['samples']==ids and not suite.winner[ids].any() and rec['blocked']==0 and
+                    rec['checked']>0 and rec['angles_sha256']==identity(
+                       {n:angle[ids].tolist() for n,angle in suite.angles.items()}),
+                    'wrong recovered cases')
+    if 'combined' in records:
+        r=records['combined']
+        expected=local_frontier({k:v for k,v in records.items() if k in
+                               ('spherical','contour','inset','trial')},data)
+        require(expected is not None and expected==(r['profile'],r['repair']),'unverifiable joint combination')
+    return tests
+
 
 def replay_geometry(root):
     """Regenerate the reference and remeasure both sets of as-exported parts in isolation."""
@@ -182,11 +247,23 @@ def replay_geometry(root):
     mother=tm.load_mesh(src).triangles.astype('f')
     target=read(kit/'pose.json')
     step=read(root/'task.json')['step_deg']
-    with tempfile.TemporaryDirectory(prefix='ctp42-verify-') as work:
+    with tempfile.TemporaryDirectory(prefix='ctp43-verify-') as work:
         ref=Path(work)/'reference'
-        baseline=make_scene(kit,src,cfg,{},ref)
+        baseline=make_scene(kit,src,reference_profile(read(root/'task.json'),cfg),{},ref)
         grid,groups=pose_grid(baseline,cfg)
         blocked=None
+        tests=None
+        if read(root/'task.json').get('version')!='4.2.0':
+            checks=read(d/'search.json')
+            tests=restore_suites(d,baseline,cfg,candidates,checks)
+            # Replay the winner directly from the uncut stock, not the saved winner mesh.
+            rebuilt=Path(work)/'rebuilt'
+            fresh=make_scene(kit,src,cfg,candidates[selected]['profile'],rebuilt)
+            expected_parts=read(d/'parts/assembly.json')
+            require(local_shas(rebuilt,fresh)==local_shas(d/'parts',expected_parts) and
+                    transforms(fresh)==transforms(expected_parts) and
+                    fresh.get('clearance_relief')==expected_parts.get('clearance_relief'),
+                    'winner differs from independent stock replay')
         for key,folder in (('flat',ref),(selected,d/'parts')):
             print('[verify] replaying',key,flush=True)
             info=read(folder/'assembly.json')
@@ -203,7 +280,19 @@ def replay_geometry(root):
                 require(np.isclose(r['required_nmm'],original['load'][n]['required_nmm'],rtol=1e-6) and
                     np.allclose(replay['markers'][n]['trajectory_mm'],original['markers'][n]['trajectory_mm'],
                                 rtol=0,atol=1e-5),'motion path or moment changed')
-            current,observed=test_grid(screen,grid,groups,blocked)
+            if tests:
+                for test in tests:test.replay(screen,key=='flat')
+                if key==selected:
+                    from clearance_relief import measure,witnesses
+                    require(measure(scene,info,cfg,witnesses(candidates,baseline))==read(d/'clearance.json')['final'],
+                            'exterior clearance replay mismatch')
+                    from pose_challenge import verify_recovered
+                    require(verify_recovered(screen,tests,candidates,selected)==read(d/'recovered.json'),
+                            'counterexample replay mismatch')
+                current=tests[0].baseline
+                observed=evidence['grid']
+            else:
+                current,observed=test_grid(screen,grid,groups,blocked)
             if key=='flat':
                 with np.load(d/'pose-grid.npz',allow_pickle=False) as angles:
                     require(np.array_equal(current,angles['baseline_blocked']),'baseline feasibility changed')

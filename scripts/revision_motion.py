@@ -205,7 +205,14 @@ class Screen:
                 checked+=1
                 if overlap>EPS:
                     blocked[i]=True
-                    marks.setdefault(int(i),[]).append(dict(pair=[x,y],overlap_mm3=overlap))
+                    mark=dict(pair=[x,y],overlap_mm3=overlap)
+                    if j and 'seam' in j:
+                        # Hit is already in the parent frame. A point on the cap
+                        # moves on a sphere about this actual pivot.
+                        points=np.asarray(hit.to_mesh64().vert_properties)[:,:3]
+                        radii=np.linalg.norm(points-j['center_mm'],axis=1)
+                        mark['outer_contact_mm']=float(radii.max())
+                    marks.setdefault(int(i),[]).append(mark)
         return blocked,marks,dict(positive_pairs=int(filtered),boolean_checks=checked)
 
 
@@ -292,11 +299,17 @@ def loads(scene,data,preset,pose):
     return out
 
 
+class BlockedPath(ValueError):
+    def __init__(self, marks):
+        self.marks = marks
+        super().__init__(f"requested motion blocked: {list(marks.items())[:2]}")
+
+
 def pose_evidence(screen,target,step,density_cfg):
     commands=required_path(screen.data,target,step)
     T=matrices(screen.data,commands,euler=True)
     fail,marks,details=screen.evaluate(T,exact=True)
-    require(not fail.any(),f'requested motion blocked: {list(marks.items())[:2]}')
+    if fail.any():raise BlockedPath(marks)
     end={n:v[-1] for n,v in T.items()}
     tips={}
     for n,c in joints(screen.data).items():
@@ -321,9 +334,9 @@ def retained(angles,groups,reference,blocked,marks):
                                lost=int(loss[g].sum()))for n,g in groups.items()})
 
 
-def test_grid(screen,angles,groups,base_blocked=None):
+def test_grid(screen,angles,groups,base_blocked=None,*,complete=False):
     T=matrices(screen.data,angles)
-    eligible=None if base_blocked is None else ~base_blocked
+    eligible=None if base_blocked is None or complete else ~base_blocked
     bad,marks,stats=screen.evaluate(T,eligible)
     # Control sample of negative surface tests with full solid intersections.
     ids=np.flatnonzero(~bad if eligible is None else (eligible&~bad))
@@ -334,6 +347,8 @@ def test_grid(screen,angles,groups,base_blocked=None):
     result=dict(stats=stats,independent_boolean_negatives=int(check.sum()),contact_mask=screen.clip)
     if base_blocked is not None:
         result.update(retained(angles,groups,base_blocked,bad,marks))
+        if complete:
+            result.update(passed=int((~bad).sum()), gained=int((base_blocked & ~bad).sum()))
     else:
         result.update(samples=len(bad),passed=int((~bad).sum()))
     return bad,result

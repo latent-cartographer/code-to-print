@@ -1,7 +1,7 @@
 ---
 name: code-to-print
 description: >-
-  Code-to-Print 4.2 workflow converting hand-drawn sketches, 2D concept art,
+  Code-to-Print 4.3 workflow converting hand-drawn sketches, 2D concept art,
   orthographic turnarounds, text descriptions, or existing 3D meshes into checked candidate Bambu Lab
   .3mf/.stl models with precision slicer/support profiles and optional dual-aspect (16:9 + 9:16) pure 3D
   model showcase videos. Use whenever the user wants to turn an image, sketch, concept, or 3D file
@@ -9,11 +9,11 @@ description: >-
   studio turntable showcase video of the model. Also use for splitting a figurine into
   printable parts, planning seams and print orientations, and fitting fixed pegs, dowels,
   magnets, movable ball joints, swivels and hinges. Compare joint designs for a model or printer,
-  check collisions and generate matching fit coupons. Review visible seams, pose retention,
+  automatically recut ball joints from stock, test poses, repair collisions, generate matching fit coupons. Review seams,
   part reuse, mixed-layer A1 plates, physical drift tests and slicer-based printer previews.
 ---
 
-# Code-to-Print V4.2 · 3D 打印与展示
+# Code-to-Print V4.3 · 3D 打印与展示
 
 只执行用户需要的任务。已有原始模型时直接走母版，保留上游来源信息。按需选择外观摆件、固定装配、可动装配和视频。先确定支撑工况、目标尺寸、打印机、喷嘴、材料、所需动作与可否使用五金。已有规格可回答的问题直接用现有记录。渲染、几何通过和实际切片都无法证明实物合格。
 
@@ -24,7 +24,14 @@ SKILL_DIR="$(cd -P "$(dirname "$SKILL_FILE")" && pwd)"
 "$SKILL_DIR/ctp" doctor
 ```
 
-检查路径、版本 4.2.0、提交、功能和依赖。常用入口见 [V4.2 实操与验收](references/workflow42.md)。完整工作流运行示例
+检查路径、版本 4.3.0、提交、功能和依赖。对可动模型先读 [V4.3 自动重切和验证](references/workflow43.md)。只给原始三维文件时用下面的最小命令。选型、间隙、球心、分件和动作都交给程序。不要把旧项目或模板的尺寸当作新模型的默认值。
+
+```sh
+"$SKILL_DIR/ctp" run model.glb --goals motion --out-dir new_kit
+"$SKILL_DIR/ctp" verify new_kit --deep
+```
+
+同时需要摆件、固定装配、可动、切片和影片时，按需提供用户指定的打印规格。
 
 ```sh
 "$SKILL_DIR/ctp" run model.glb --spec print_spec.json --goals appearance fixed motion video --studio "$STUDIO" --out-dir new_kit
@@ -34,9 +41,10 @@ SKILL_DIR="$(cd -P "$(dirname "$SKILL_FILE")" && pwd)"
 
 ## 改分件、补打与持姿复核
 
-遇到大面积切平、肩颈缝、保留动作、复用旧件、实物掉臂或按真实切片做预演，先读 [4.2 复核流程](references/workflow42.md)。保留未切母模，优先在原曲面上重新分件。未经要求不加领圈、肩甲或装饰遮缝。
+遇到大面积切平、肩颈缝、保留动作、复用旧件、实物掉臂或按真实切片做预演，先读 [自动重切](references/workflow43.md)。兼容旧盘的显式流程见 [4.2 复核流程](references/workflow42.md)。保留未切母模，优先在原曲面上重新分件。未经要求不加领圈、肩甲或装饰遮缝。
 
-- 先核对旧盘、母模和动作。motion 基础运行检查可见外表面。局部重切用 --revision 加本项目配置，按需传 --prior-project 和 --prior-reprint。示例中的几何尺寸、工艺、摘要与角度仅属于该案例。
+- 新模型默认 motion 自动重切。核对 automatic.json、revision/appearance.png、seams.png、recovered.json 和 pose.json。以 revision/parts 与 revision/plates 为准。未通过时明确说出失败部位或未覆盖范围，不能用初筛盘代替。只希望有通过方案时才交付可加 --seams require。
+- 涉及补打时核对旧盘、母模和动作。用 --revision 加本项目配置，按需传 --prior-project 和 --prior-reprint。未核实旧件不出混装结论。
 - 旧版可行姿态逐一复测，有丢失即淘汰。检查端点、力臂、混装交界、打印方向与装入路径。仅在对应旧盘可核验时给补打清单。
 - 项目、实测表和影片共用零件与姿态清单。看首层、真实对象层高、内腔支撑和切换帧。喷头特写跟随局部挤出，全盘升高时隐藏喷头。核验成片后标明数字预演。
 - 用 ctp posture 记录扣入、转动、松手、短时、磨合、隔夜和力矩。改件和原样分开，缺测项维持待测。用 ctp verify --deep 复算，优先交付 revision 的选用盘、打印说明和对应表。
@@ -113,7 +121,7 @@ uv run --project "$SKILL_DIR" python \
 
 ### Stage 4.5 · 分件与装配（按需）
 
-**自适应选型 V4.2**。需要自动比较接头或按打印条件选择可动结构时，按[选型说明](./references/adaptive.md)运行 `scripts/split_for_print.py INPUT.stl --adaptive --preview --out-dir REVIEW`。检查 `selection.html` 的候选、跳过项和失败原因。根据用户约束传 `--preferences` 重算，去掉 `--preview` 并使用新目录导出。复核整模运动与首层，附选型依据和匹配的试配盘。承重分只做比较，记录实测来源，不承诺实物持姿。
+**单独研究接头选型**。需要自动比较接头或按打印条件选择可动结构时，按[选型说明](./references/adaptive.md)运行 `scripts/split_for_print.py INPUT.stl --adaptive --preview --out-dir REVIEW`。检查 `selection.html` 的候选、跳过项和失败原因。根据用户约束传 `--preferences` 重算，去掉 `--preview` 并使用新目录导出。复核整模运动与首层，附选型依据和匹配的试配盘。承重分只做比较，记录实测来源，不承诺实物持姿。
 
 **活动关节 V3.0**。需要按既定规则分配颈球和膝铰链时，按[活动关节指南](./references/articulation.md)处理。先运行 `scripts/split_for_print.py INPUT.stl --articulate --preview --out-dir REVIEW`，检查关节剖面、活动范围和回退原因，再以 `--plan REVIEW/plan.json` 导出。腰部默认固定，需要时加 `--waist-ball`。附对应试件、五金清单和支撑提示。明确区分数字碰撞检查、估算重力矩和实物保持力矩。
 

@@ -46,7 +46,7 @@ import trimesh
 
 from assembly_geometry import require
 from master_spec import resolve, STYLES
-from master_qc import check_artifact, clear_sockets, clipped_feet, floor_check, layout, sweep
+from master_qc import resolve_deck_voids, check_artifact, clear_sockets, clipped_feet, floor_check, layout, sweep
 
 SKILL_ROOT = Path(__file__).resolve().parent.parent
 TEMPLATES_DIR = SKILL_ROOT / "templates"
@@ -464,7 +464,13 @@ def build_display_base(
     base_mesh = manifold_to_trimesh(base_with_sockets)
 
     fig_merged_pos = figure_mani.translate([0.0, 0.0, base_h - MERGE_INSET_MM])
-    merged_mesh = manifold_to_trimesh(base + fig_merged_pos)
+    merged, filled = resolve_deck_voids(base + fig_merged_pos, base_h, socket_depth)
+    if socket_record is not None:
+        socket_record["one_piece_fill"] = filled
+    if filled["cavities"]:
+        print(f"[base] Sealed {len(filled['cavities'])} enclosed sole cavities "
+              f"({filled['filled_mm3']:.5f} mm³) in fused display only.")
+    merged_mesh = manifold_to_trimesh(merged)
 
     print(
         f"[base] Generated {style} base ({base_mesh.extents[0]:.1f} x {base_mesh.extents[1]:.1f} x "

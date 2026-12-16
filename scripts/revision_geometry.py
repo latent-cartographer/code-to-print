@@ -117,6 +117,14 @@ def apply_lands(mesh,cut,transform,gap):
     return validate_mesh(changed,cut['child'])
 
 
+class JointBuildFailure(ValueError):
+    """Tag the failing interface without inferring it from a translated message."""
+
+    def __init__(self, child, cause):
+        self.child = child
+        super().__init__(f"{child}: {cause}")
+
+
 def rebuild(source,plan,cfg,profile):
     """Replay the plan from stock. Preserve the original local coordinate axes."""
     a=Assembly({'body':to_solid(tm.load_mesh(source))})
@@ -132,14 +140,17 @@ def rebuild(source,plan,cfg,profile):
                 fn=partial(spherical,whole=a.parts[c['parent']],profile=row,gap=cfg['external_gap_mm'])
         if name in cfg.get('swivels',{}):
             fn=partial(make_swivel,crown=cfg['swivels'][name])
-        if c['joints'][0]['type'] in ('ball','swivel','hinge'):
-            moving_cut(a,c,plan['min_wall_mm'],builder=fn)
-        else:
-            a.split(c,plan['min_wall_mm'])
+        try:
+            if c['joints'][0]['type'] in ('ball','swivel','hinge'):
+                moving_cut(a,c,plan['min_wall_mm'],builder=fn)
+            else:
+                a.split(c,plan['min_wall_mm'])
+        except ValueError as exc:
+            raise JointBuildFailure(name,exc) from exc
     return a
 
 
-def make_scene(kit,source,cfg,profile,out):
+def make_scene(kit,source,cfg,profile,out,*,sweep_cache=None):
     """Export re-aligned float32 STL, then use read-back meshes for all downstream checks."""
     data=read(kit/'assembly.json')
     plan=read(kit/'plan.json')
@@ -154,6 +165,9 @@ def make_scene(kit,source,cfg,profile,out):
     a=rebuild(source,plan,cfg,profile)
     require(a.parts.keys()==data['parts'].keys(),'part inventory changed')
     data['cuts']=a.cuts
+    if any(row.get('clearance_side') for row in profile.values()):
+        from clearance_relief import apply
+        data['clearance_relief']=apply(a,data,cfg,profile,sweep_cache)
     cuts=joints(data)
     affected=set(cfg['ball_joints'])|{cuts[n]['parent'] for n in cfg.get('swivels',{})}
     affected|={cuts[n]['parent'] for n in profile}

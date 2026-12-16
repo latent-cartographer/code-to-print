@@ -128,7 +128,7 @@ def alternative(kit: Path):
             # samples. Remove legacy readings because they have no fingerprint.
             if child in plan.get("holding_nmm", {}):
                 discarded[child] = plan["holding_nmm"].pop(child)
-    diagnostics = dict(version="4.2", source_sha256=source, flagged=flagged, changed=changed,
+    diagnostics = dict(version="4.3", source_sha256=source, flagged=flagged, changed=changed,
                        unresolved=sorted(set(flagged)-set(changed)), invalidated_joints=invalidated,
                        removed_legacy_nmm=discarded, parts=parts, requires_replay=True,
                        criteria=dict(min_margin_at_006_mm=1, min_area_at_010_mm2=5,

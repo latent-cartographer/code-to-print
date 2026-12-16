@@ -1,4 +1,4 @@
-"""Read back print-oriented STLs for V4.2 fit witnesses and a two-foot stance screen."""
+"""Read back print-oriented STLs for V4.3 fit witnesses and a two-foot stance screen."""
 from __future__ import annotations
 
 import json
@@ -202,7 +202,7 @@ def review_kit(out: Path, stance="biped", *, combined=False) -> dict:
                 f"{k}: STL differs from assembly report")
         meshes[k] = mesh
     standing = standing_screen(meshes, assembly["parts"], motion["pose"]["transforms"], stance)
-    report = dict(version="4.2", source_sha256=assembly["source_sha256"], standing=standing,
+    report = dict(version="4.3", source_sha256=assembly["source_sha256"], standing=standing,
                   printability=print_screen(meshes), local_fit=export_local(out, assembly, meshes, combined=combined))
     (out/"physical_review.json").write_text(json.dumps(report, ensure_ascii=False, indent=2,
                                                       allow_nan=False)+"\n", encoding="utf-8")

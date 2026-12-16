@@ -1,4 +1,4 @@
-"""Code-to-Print 4.2. Route explicit tasks and seal a checked, experimental delivery."""
+"""Code-to-Print 4.3. Route explicit tasks and seal a checked, experimental delivery."""
 from __future__ import annotations
 
 import argparse
@@ -19,7 +19,7 @@ from slice_check import read,save,digest,ROOT
 from assembly_geometry import require
 from compare_kits import master_files,candidates,plates,slice_all,summarize
 
-VERSION='4.2.0'
+VERSION='4.3.0'
 GOALS=('appearance','fixed','motion','video')
 SCRIPTS=ROOT/'scripts'
 COMMANDS={'master':'master_for_print.py','split':'split_for_print.py','views':'prep_and_split.py',
@@ -43,10 +43,11 @@ def doctor():
         require((SCRIPTS/name).is_file(),f'missing module {name}')
     for file in ['scripts/native/depth.cpp','scripts/native/overlap.cpp','scripts/film/print/camera.mm',
                  'scripts/film/product/camera.mm','assets/a1-room.zip','templates/revision_example.json',
+                 'scripts/automatic_seams.py','scripts/seam_repair.py','scripts/pose_challenge.py','scripts/seam_preview.py','scripts/clearance_relief.py',
                  'scripts/revision_audit.py','scripts/revision_study.py','scripts/revision_print.py',
                  'scripts/revision_report.py','scripts/visible_screen.py','scripts/visible_surface.py',
                  'scripts/revision_motion.py','scripts/revision_geometry.py','scripts/camera_plan.py']:
-        require((ROOT/file).is_file(),f'missing 4.2 workflow asset {file}')
+        require((ROOT/file).is_file(),f'missing 4.3 workflow asset {file}')
     source=hashlib.sha256()
     for p in sorted([ROOT/'ctp',*(p for p in SCRIPTS.rglob('*') if p.is_file()
             and p.suffix in ('.py','.mjs','.cpp','.h','.mm','.metal')),*(ROOT/'templates').glob('*.json'),
@@ -59,6 +60,8 @@ def doctor():
                 python=sys.version.split()[0],capabilities=dict(master=True,adaptive=True,local_fit=True,
                 surface_compare=bool(shutil.which('clang++') or shutil.which('g++')),
                 pose_retention=True,mixed_plate=True,posture=True,revision_identity=True,
+                automatic_seams=bool(shutil.which('clang++') or shutil.which('g++')),
+                joint_local_retry=True,off_grid_test=True,clearance_relief=True,
                 camera_metal=bool(sys.platform=='darwin' and shutil.which('clang++') and shutil.which('ffmpeg')
                                   and shutil.which('ffprobe')),
                 slice_adapter='Bambu Studio A1 CLI via --studio',showcase=bool(video and chrome.is_file())))
@@ -146,6 +149,11 @@ def seal(root,strict=False):
         data['revision']=release['revision']
         save(root/'comparison.json',data)
         guides(root)
+    if task.get('seam_mode') in ('auto','require'):
+        from automatic_seams import verify_automatic
+        release['automatic']=verify_automatic(root)
+        if task.get('revision') and strict and not task['revision_sliced']:
+            release['slicing']='pending_revision'
     if (root/'visible-screen.json').exists():
         from visible_screen import verify_candidates
         release['surface_review']=verify_candidates(root)
@@ -200,6 +208,13 @@ def execute(a):
     require(not a.prior_project or a.revision,'--prior-project requires --revision')
     require(not a.prior_reprint or (a.prior_project and a.studio),'--prior-reprint requires a baseline and --studio')
     revision=read_object(a.revision) if a.revision else None
+    require(not (a.revision and a.seams),'--seams and --revision are different design modes')
+    require(not a.seams or 'motion' in a.goals,'--seams requires motion')
+    mode='explicit' if revision is not None else (a.seams or 'auto') if 'motion' in a.goals else 'none'
+    if mode in ('auto','require') and not status['capabilities']['surface_compare']:
+        require(mode!='require','automatic surface checks require C++17')
+        mode='unavailable'
+    auto_motion=mode in ('auto','require')
     snapshots=[f.name for f in (a.source,a.spec,a.recipe,a.revision,a.preferences,a.pose) if f]
     require(len(snapshots)==len(set(snapshots)), 'input file names collide in the evidence directory')
     if a.revision:
@@ -222,7 +237,8 @@ def execute(a):
     with stage_workspace(dest,a.keep_work) as root:
         save(root/'task.json',task_list(a.source,a.goals,stance=a.stance,step_deg=a.step_deg,recipe=recipe,
                                        pose=pose,version=VERSION,code_sha256=status['code_sha256'],commit=status['commit'],
-                                       source_dirty=status['dirty'],revision=revision,
+                                       source_dirty=status['dirty'],revision=revision,seam_mode=mode,
+                                       input_names=snapshots,
                                        prior_sha256=digest(a.prior_project) if a.prior_project else None,
                                        prior_reprint_sha256=digest(a.prior_reprint) if a.prior_reprint else None,
                                        revision_sliced=bool(revision and a.studio),
@@ -243,22 +259,26 @@ def execute(a):
         for key,val in [('spec',a.spec),('preferences',a.preferences),('name',a.name)]:
             if val:args+=['--'+key,val]
         subprocess.run(args,check=True)
-        candidates(root,a.goals,recipe,a.step_deg,a.stance,pose)
+        candidates(root,a.goals,recipe,a.step_deg,a.stance,pose,auto_motion=auto_motion)
         if 'motion' in a.goals and status['capabilities']['surface_compare']:
             from visible_screen import compare_candidates
             compare_candidates(root)
-        if a.studio:slice_all(root,a.studio.resolve())
-        if revision:
-            from revision_study import study
-            with tempfile.TemporaryDirectory(prefix='ctp42-stage-')as tmp:
-                work=Path(tmp).resolve()
+        with tempfile.TemporaryDirectory(prefix='ctp43-stage-') as tmp:
+            work=Path(tmp).resolve()
+            if auto_motion:
+                from automatic_seams import automatic
+                revision=automatic(root,work,studio=bool(a.studio),film='video' in a.goals)
+            elif revision:
+                from revision_study import study
                 study(root,revision,a.prior_project,work)
-                if a.studio:
-                    from revision_print import generate
-                    generate(root,a.studio.resolve(),a.prior_project,work,previous_reprint=a.prior_reprint)
-                    if 'video' in a.goals:
-                        from revision_video import render_revision
-                        render_revision(root,work)
+            if a.studio:slice_all(root,a.studio.resolve())
+            if revision and read(root/'task.json')['revision_sliced']:
+                from revision_print import generate
+                generate(root,a.studio.resolve(),a.prior_project,work,previous_reprint=a.prior_reprint)
+                if 'video' in a.goals:
+                    require(status['capabilities']['camera_metal'],'A1 camera requires macOS Metal, clang++ and FFmpeg')
+                    from revision_video import render_revision
+                    render_revision(root,work)
         if 'video' in a.goals:render(root)
         seal(root,bool(a.studio))
         require(not dest.exists(),'output path changed during run')
@@ -280,6 +300,8 @@ def cli():
         r.add_argument('--'+name,type=Path,required=name=='out-dir')
     r.add_argument('--name')
     r.add_argument('--view-sheet',type=Path,help='Recheck the historical four-view sheet separately')
+    r.add_argument('--seams',choices=('auto','require','screen'),
+                   help='motion defaults to auto. require stops without a verified recut. screen keeps the comparison kits only.')
     r.add_argument('--revision',type=Path,help='Search from the master, verify movement, and prepare mixed A1 plates')
     r.add_argument('--prior-project',type=Path,help='Actual previous, unsliced Bambu project for minimum reprint')
     r.add_argument('--prior-reprint',type=Path,help='Check a previous patch plate for already printed replacements')
@@ -310,6 +332,9 @@ def cli():
             if (root/'visible-screen.json').is_file():
                 from visible_screen import verify_candidates
                 require(verify_candidates(root)==read(root/'release.json')['surface_review'],'surface report changed')
+            if (root/'task.json').is_file() and read(root/'task.json').get('seam_mode') in ('auto','require'):
+                from automatic_seams import verify_automatic
+                require(verify_automatic(root)==read(root/'release.json')['automatic'],'automatic report changed')
             if (root/'revision').is_dir():
                 from revision_audit import audit
                 require(audit(root,deep=a.deep)==read(root/'release.json')['revision'],'release differs from revision audit')

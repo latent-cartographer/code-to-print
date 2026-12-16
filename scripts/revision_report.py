@@ -8,7 +8,7 @@ PART={'head':'头部','upper_arm_neg_x':'活动上臂','hand_neg_x':'手掌','to
       'body':'下身主体','shin_neg_x':'小腿（−X）','shin_pos_x':'小腿（+X）'}
 JOINT={'head':'颈部','upper_arm_neg_x':'活动肩','hand_neg_x':'手腕'}
 JOB={'full':'整套人物','reprint':'补打','samples':'通用与同向试件','base':'独立脚槽底座','previous':'上次补打盘'}
-METHOD={'flat':'原平切','spherical':'同心球面','contour':'沿原轮廓选切口','inset':'内移球面','trial':'已有试验参数'}
+METHOD={'flat':'原平切','spherical':'同心球面','contour':'沿原轮廓选切口','inset':'内移球面','trial':'已有试验参数','combined':'分关节组合后整模复验','clear_child':'活动侧让位','clear_parent':'固定侧让位'}
 RESULT={'selected':'选用','eligible':'备选','rejected':'淘汰','reference':'旧版基准'}
 
 
@@ -36,15 +36,72 @@ def overview(d):
     return cfg,c,search,cur,rows,stages
 
 
+def method_name(name):
+    if name.startswith('repair'):return '局部修正 '+name[6:]
+    return METHOD.get(name,name)
+
+
+def automatic_notes(d,cfg,cur,search):
+    lines=[]
+    if (d.parent/'automatic.json').is_file():
+        record=read(d.parent/'automatic.json')
+        source='只传入原始三维文件。' if record['raw_only'] else '保留指定输入和约束。'
+        lines.append(source+'程序按母模截面、喷嘴与层高选择切口。没有沿用其他项目的试装数据。')
+        contacts=[f'{JOINT.get(n,n)} {v["land_gap_mm"]:g} mm' for n,v in cfg['ball_joints'].items()
+                  if 'land_gap_mm' in v]
+        if contacts:
+            lines.append('球窝内侧四处接触面的设计径向间隙为'+'、'.join(contacts)+'。请用同向试件确认手感，'
+                         '打印误差可能使其偏松或偏紧。')
+    if (d/'clearance.json').is_file():
+        details=read(d/'clearance.json')
+        for n,record in details['final']['links'].items():
+            mark=details['initial']['links'][n]['minimum_mm']
+            line=(f"{JOINT.get(n,n)}的 {len(record['witnesses'])} 个冲突复验姿态，"
+                  f"局部外侧最小设计间隙由 {mark:.3f} mm 变为 {record['minimum_mm']:.3f} mm。")
+            if n in details['relief']:
+                e=details['relief'][n]
+                line+=f"在{PART.get(e['part'],e['part'])}局部去除 {e['removed_mm3']:.2f} mm³，保留接口保护区。"
+            line+=(f"测量范围距球心 {record['inner_mm']:.2f} 至 {record['outer_mm']:.2f} mm，"
+                   f"读数上限 {details['final']['search_cap_mm']:g} mm。与球窝内的配合间隙分开看。")
+            lines.append(line)
+        if details['status']=='unresolved':
+            lines.append('局部外侧间隙小于建议值。沿用了指定的接头配置，试装时请重点检查。')
+    route=cur.get('repair',{})
+    if route.get('method')=='clearance':
+        lines.append('复算几何后选择'+method_name(search['winner'])+'，再对输出件完整复验。')
+        route=read(d/'candidates.json')[route['parent']].get('repair',{})
+    if route.get('method')=='per_link':
+        lines.append('、'.join(JOINT.get(n,n)+'采用'+method_name(k)
+                      for n,k in route['sources'].items())+'。组合后重新检查整套装配。')
+    elif route.get('method')=='swept_radius':
+        lines.append(f'根据碰撞位置重新计算切口。最远冲突点距球心 {route["contact_mm"]:.3f} mm。')
+    else:
+        lines.append('选用方案为'+method_name(search['winner'])+'。')
+    return lines
+
+
+def checks(d,cur):
+    g=cur['grid']
+    h=cur['challenge']
+    rechecked=sum(len(v['samples']) for v in read(d/'recovered.json').values())
+    return (f'主测试 {g["samples"]:,} 组，有效 {g["passed"]:,} 组。原可行的 {g["retained"]:,} 组全部保留。'
+            f'另测 {h["samples"]:,} 组非网格角度，有效 {h["passed"]:,} 组，原可行的 {h["retained"]:,} 组全部保留。'
+            f'被淘汰方案暴露的 {rechecked:,} 组回退姿态均对最终件重新做了实体求交。'
+            f'目标动作沿途检查 {cur["pose"]["samples"]} 个位置。离散抽样无法涵盖所有连续路径。')
+
+
 def guides(root):
     d=root/'revision'
     cfg,c,search,cur,rows,stages=overview(d)
     delta=cur['reuse']
     g=cur['grid']
     labels=[x['label'] for group in ('ball_joints','swivels') for x in cfg.get(group,{}).values() if x.get('label')]
-    lines=['# Code-to-Print 4.2 ｜ 分件、切片与试装','',
-           f'来源为 {cfg["design"]} 方案。接头组合 {" / ".join(labels) or "见工程记录"}。'
+    lines=['# Code-to-Print 4.3 ｜ 分件、切片与试装','',
+           f'来源为 {cfg["design"]} 方案。{"接头组合为"+" / ".join(labels)+"。" if labels else ""}'
            '从未切母模重新分件，未加领圈或外罩。实物持姿、装配手感和耐久性均待测。','']
+    lines+=automatic_notes(d,cfg,cur,search)+['']
+    if (root/'automatic.json').is_file():
+        lines+=['[自动选型记录](../automatic.json) · [本次生成的参数](profile.json)','']
     if 'reprint' in stages:
         lines+=['## 先确认手上的旧件','',
                 f'旧整盘工程 SHA-256 为 {read(d/"prior.json")["project_sha256"]}。'
@@ -94,9 +151,8 @@ def guides(root):
             '比例只反映指定视角的局部投影，不能直接换算为缝宽、摩擦量或总表面积。','',
             '| 区域 | 旧后退 | 新后退 | 新前凸 | 新轮廓 | 轴心移动 mm |','|---|---:|---:|---:|---:|---:|']
     lines+=['| '+' | '.join(row)+' |'for row in rows]
-    lines+=['','![局部对照](seams.png)','',
-            f'共对照 {g["samples"]:,} 组离散姿态，保留旧版通过的 {g["retained"]:,} 组，丢失 {g["lost"]} 组。'
-            f'另沿指定动作核验 {cur["pose"]["samples"]} 个位置。离散抽样不能保证所有连续路径。',
+    lines+=['','![原位和动作对照](appearance.png)','','![局部偏差](seams.png)','',
+            checks(d,cur),'','[已复验的冲突样本](recovered.json) · [外侧距离](clearance.json) · [观察方向和装配记录](appearance.json)',
             '', '[分件与淘汰详情](candidates.json) · [轴心与动作](pose.json) · [同源清单](identity.json)','',
             '## 装配与实测','','先干装，确认固定接口方向。若有定位销，两端分别试配。装好手掌再测肩部，排除甲片、躯干或支架托住手臂。'
             '压入需要蛮力、出现白痕或裂纹时先停下，检查残料和尺寸。','']
@@ -140,6 +196,16 @@ def section(root,link):
     out=['<h2 id="revision">本次选用的分件方案</h2>',
          '<div class=links>'+link('revision/README.md','打印配置与试装说明')+link('revision/identity.json','文件与装配清单')+
          link('revision/changes.json','零件差异')+link('revision/candidates.json','候选与淘汰详情')+'</div>']
+    if (root/'automatic.json').is_file():
+        out+=['<div class=links>'+link('automatic.json','自动选型')+link('revision/profile.json','本次生成的参数')+
+              link('revision/recovered.json','冲突复检')+link('revision/clearance.json','外侧距离')+'</div>']
+        if stages:
+            out+=['<p>首次打印整套人物请选择 '+link('revision/plates/'+stages['full']['file'],'整套人物工程')+
+                  '。本次未校验旧盘，不建议混装旧件。</p>']
+        else:
+            out+=['<p>此包只做几何检查。选用的单件 STL 位于 revision/parts，尚未完成选用件的原生切片。</p>']
+    out+=['<p>'+escape(line)+'</p>' for line in automatic_notes(d,cfg,w,search)]
+    out+=['<a href="revision/appearance.png"><img src="revision/appearance.png" alt="按实际装配位置对照原位与动作"></a>']
     if 'reprint' in stages:
         delta=w['reuse']
         out+=['<p><b>已打过匹配的旧整盘</b>　补打 '+escape(names(delta['reprint']))+'。复用 '+escape(names(delta['reuse']))+'。'
@@ -161,21 +227,22 @@ def section(root,link):
     out+=['<div class=grid><table><thead><tr><th>局部区域</th><th>旧后退</th><th>新后退</th><th>新前凸</th><th>新轮廓</th><th>球心移动 mm</th></tr></thead><tbody>']
     out+=['<tr>'+''.join('<td>'+escape(x)+'</td>' for x in row)+'</tr>' for row in rows]
     out+=['</tbody></table></div>',f'<p>指定视角下，沿视线后退超过 {cfg["depth_mm"]} mm 或透空的局部比例。'
-          f'离散测试 {g["samples"]:,} 组，保留原来可用的 {g["retained"]:,} 组，丢失 {g["lost"]} 组。'
-          f'另测目标动作 {w["pose"]["samples"]} 个位置。</p>',
+          +escape(checks(d,w))+'</p>',
           '<a href="revision/seams.png"><img src="revision/seams.png" alt="母模、旧件、新件可见表面对照"></a>',
           '<details><summary>查看选型依据</summary>']
     for key,row in c.items():
         reason=row.get('reason','')
         if row.get('grid',{}).get('lost'):reason=f'丢失 {row["grid"]["lost"]} 组原有动作'
+        if row.get('challenge',{}).get('lost'):reason=f'非网格角度丢失 {row["challenge"]["lost"]} 组原有动作'
+        if 'insufficient exterior movement' in reason:reason='外侧余量不足'
         if 'multiple shells' in reason:reason='切口产生不相连的壳体'
         if key=='flat' and row['violations']:reason='局部后退或前凸超出本次限值'
-        out+=['<p>'+escape(METHOD.get(key,key)+'　·　'+RESULT.get(row['status'],row['status'])+'　'+reason)+'</p>']
+        out+=['<p>'+escape(method_name(key)+'　·　'+RESULT.get(row['status'],row['status'])+'　'+reason)+'</p>']
     out+=['</details>']
     if (d/'film/qa.json').is_file():
         out+=['<h2>打印与成品预演</h2><p>喷嘴特写对应实际切片路径。成品采用同一装配。影片为数字模拟。</p><div class=tiles>']
         for k in ('full','reprint','showcase'):
-            f='revision/film/A1-v4.2-'+k
+            f='revision/film/A1-v4.3-'+k
             if (root/(f+'.mp4')).is_file():
                 out+=['<article><h3>'+link(f+'.mp4',JOB.get(k,'成品展示')+' ↗')+'</h3><a href="'+f+
                       '.jpg"><img loading=lazy src="'+f+'.jpg" alt="成片抽帧"></a></article>']

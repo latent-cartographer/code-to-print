@@ -1,6 +1,7 @@
 """Search from the master, replay the real baseline and retain only compatible cuts."""
 from __future__ import annotations
 
+from copy import deepcopy
 from pathlib import Path
 import shutil
 import tempfile
@@ -9,12 +10,16 @@ import numpy as np
 import trimesh as tm
 
 from a1_project import check_prior
+from automatic_seams import reference_profile
 from assembly_geometry import frame,require
 from compare_kits import master_files
 from revision_core import (digest, identity, joints, local_shas, read, read_scene, save, transforms,
                            validate_spec)
-from revision_geometry import make_scene,propose
-from revision_motion import (Screen,entry_paths,pose_evidence,pose_grid,test_grid)
+from revision_geometry import make_scene,propose,JointBuildFailure
+from revision_motion import Screen,entry_paths,pose_evidence,BlockedPath
+from pose_challenge import suites,verify_recovered
+from clearance_relief import measure,witnesses
+from seam_repair import Retry,local_frontier,profile_token
 from visible_surface import evaluate,triangles,chart
 
 
@@ -74,6 +79,10 @@ def _anchors(old_scene,old_data,new_data,old_pose,pose):
     return out
 
 
+class NoCandidate(ValueError):
+    """Attempted a bounded revision; retain the evidence without publishing its meshes."""
+
+
 def study(root,cfg,prior,work):
     validate_spec(cfg)
     src,bed,prefs=master_files(root)
@@ -91,7 +100,7 @@ def study(root,cfg,prior,work):
     save(result/'profile.json',cfg)
     baseline=work/'flat'
     print('[revision] rebuilding baseline from the uncut master',flush=True)
-    old=make_scene(kit,src,cfg,{},baseline)
+    old=make_scene(kit,src,reference_profile(task,cfg),{},baseline)
     originals=read_scene(baseline,old)
     check=check_prior(prior,baseline,old,cfg) if prior else None
     if check:save(result/'prior.json',check)
@@ -99,46 +108,105 @@ def study(root,cfg,prior,work):
     neutral=screen.neutral()
     old_pose=pose_evidence(screen,target,task['step_deg'],prefs)
     old_visual,pics=evaluate(raw,triangles(originals),old,cfg,preview=True)
-    commands,groups=pose_grid(old,cfg)
-    print('[revision] joint-local screening, including all baseline BVH hits',flush=True)
-    blocked,grid=test_grid(screen,commands,groups)
-    report={'flat':dict(visible=old_visual,grid=grid,neutral=neutral,pose=old_pose,
-                         status='reference',violations=_limits(old_visual,old_visual),scene=transforms(old))}
-    np.savez_compressed(result/'pose-grid.npz',baseline_blocked=blocked,**commands)
+    tests=suites(result,old,cfg)
+    print('[revision] baseline motion and off-grid challenge',flush=True)
+    reference=dict(visible=old_visual,neutral=neutral,pose=old_pose,status='reference',
+                   violations=_limits(old_visual,old_visual),scene=transforms(old))
+    for test in tests:
+        _,reference[test.key]=test.measure(screen)
+    report={'flat':reference}
     del screen
     items,skips=propose(master,old,cfg)
     eligible={}
-    for key,profile in items.items():
-        if not profile:continue
-        print(f'[revision] testing {key}',flush=True)
+    masks={}
+    sweep_cache={}
+    refs={}
+
+    def attempt(key,profile,trace=None):
         folder=work/key
         ev=report[key]=dict(profile=profile,status='rejected')
+        if trace:ev['repair']=trace
+        print('[revision] testing',key,trace or '',flush=True)
         try:
-            data=make_scene(kit,src,cfg,profile,folder)
+            data=make_scene(kit,src,cfg,profile,folder,sweep_cache=sweep_cache)
             new=read_scene(folder,data)
             vis,_=evaluate(raw,triangles(new),old,cfg)
             ev.update(visible=vis,violations=_limits(vis,old_visual),scene=transforms(data))
             require(not ev['violations'],', '.join(ev['violations']))
-            screen=Screen(new,data)
-            ev['neutral']=screen.neutral()
-            pose=pose_evidence(screen,target,task['step_deg'],prefs)
+            finishing=bool(trace and trace['method']=='clearance')
+            if finishing:
+                ev['relief']=data['clearance_relief']
+                ev['margin']=measure(new,data,cfg,refs)
+                require(not ev['margin']['tight'],'insufficient exterior movement clearance')
+            engine=Screen(new,data)
+            ev['neutral']=engine.neutral()
+            pose=pose_evidence(engine,target,task['step_deg'],prefs)
             ev.update(pose=pose,landmarks=_anchors(originals,old,data,old_pose,pose))
-            ev['entry']=entry_paths(screen)
+            ev['entry']=entry_paths(engine)
             ev['reuse']=lineage(old,data,baseline,folder,ev['entry'])
-            lost,ev['grid']=test_grid(screen,commands,groups,blocked)
-            require(ev['grid']['lost']==0, f"{ev['grid']['lost']} previously valid poses lost")
-            # Rank only fully checked candidates. Minimise worst local loss, then mean and cost.
+            checked={}
+            for test in tests:
+                bad,evidence=test.measure(engine)
+                ev[test.key]=evidence
+                checked[test.key]=bad
+                if evidence['lost']:
+                    raise ValueError(f"{test.key}: {evidence['lost']} previously valid poses lost")
             loss=[v['percent']['retreated']+v['percent']['added'] for v in vis['regions'].values()]
-            criteria=[max(loss),float(np.mean(loss)),len(ev['reuse']['reprint']),
+            criteria=[0 if finishing else 1,max(loss),float(np.mean(loss)),len(ev['reuse']['reprint']),
                       sum(m['shift_mm']for m in ev['landmarks'].values())]
             ev.update(status='eligible',ranking=criteria)
             eligible[key]=criteria
+            masks[key]=checked
         except (ValueError,RuntimeError) as exc:
+            if isinstance(exc, JointBuildFailure):ev['failed_cut']=exc.child
+            if isinstance(exc, BlockedPath):
+                ev['path_intersections']=[m for row in exc.marks.values() for m in row]
             ev['reason']=str(exc)
+            if folder.exists():shutil.rmtree(folder)
         print('[revision]',key,ev['status'],ev.get('reason',''),flush=True)
         save(result/'candidates.json',report)
-    require(eligible,f'no compliant seam candidates: {[(k,v.get("reason"))for k,v in report.items()]}')
+
+    for key,profile in items.items():
+        if profile:attempt(key,profile)
+    retry=Retry(master,old,cfg,items)
+    proposals=local_frontier(report,old)
+    if proposals and profile_token(proposals[0]) not in retry.seen:
+        retry.seen.add(profile_token(proposals[0]))
+        attempt('combined',*proposals)
+    attempts=0
+    while not eligible and attempts<retry.limit:
+        nxt=retry.next(report)
+        if not nxt:break
+        attempts+=1
+        attempt(f'repair{attempts:02d}',*nxt)
+    if not eligible:
+        save(result/'candidates.json',report)
+        raise NoCandidate(f'no compliant seam candidates after {len(report)-1} trials: '
+                          f'{[(k,v.get("reason")) for k,v in report.items() if k!="flat"][:5]}')
+    provisional=min(eligible,key=eligible.get)
+    refs=witnesses(report,old)
+    candidate=read(work/provisional/'assembly.json')
+    margin=measure(read_scene(work/provisional,candidate),candidate,cfg,refs)
+    report[provisional]['margin']=margin
+    tight=margin['tight']
+    if tight and task.get('seam_mode') in ('auto','require'):
+        # Change just one side of each challenged joint. Select from complete
+        # assemblies, never from a render or a local distance approximation.
+        for side in ('child','parent'):
+            profile=deepcopy(report[provisional]['profile'])
+            if not set(tight)<=set(profile):break
+            for n in tight:profile[n]['clearance_side']=side
+            attempt('clear_'+side,profile,dict(parent=provisional,method='clearance',side=side,links=tight))
+        sweep_cache.clear()
     winner=min(eligible,key=eligible.get)
+    selected_margin=report[winner]['margin']
+    save(result/'clearance.json',dict(provisional=provisional,initial=margin,selected=winner,
+         final=selected_margin,relief=report[winner].get('relief',{}),
+         status=('unresolved' if selected_margin['tight'] else 'measured') if refs else 'no_matching_contacts'))
+    if selected_margin['tight'] and task.get('seam_mode') in ('auto','require'):
+        save(result/'candidates.json',report)
+        raise NoCandidate('insufficient external clearance on recovered poses: '+', '.join(selected_margin['tight']))
+    archive={test.key:test.record(masks[winner][test.key]) for test in tests}
     selected=report[winner]
     selected['status']='selected'
     print('[revision] selected',winner,flush=True)
@@ -149,9 +217,13 @@ def study(root,cfg,prior,work):
             c['insertion']=c['joints'][0]['insertion']=selected['entry'][c['child']]
     save(result/'parts/assembly.json',data)
     scene=read_scene(result/'parts',data)
+    recovered=verify_recovered(Screen(scene,data),tests,report,winner)
+    save(result/'recovered.json',recovered)
     final,images=evaluate(raw,triangles(scene),old,cfg,preview=True)
     require(final==selected['visible'],'surface result not reproducible')
     chart(result/'seams.png',cfg['ball_joints'],pics,images,old_visual,final)
+    from seam_preview import chart as appearance_chart
+    appearance_chart(result,originals,scene,old,reference,selected)
     sensitivity=[]
     for name,shape in [('reference',originals),('revised',scene)]:
         check2,_=evaluate(raw,triangles(shape),old,cfg,pitch=cfg['pitch_mm']*2)
@@ -163,6 +235,8 @@ def study(root,cfg,prior,work):
     save(result/'search.json',dict(winner=winner,excluded_search_regions=skips,
          limits=dict(external_gap_mm=cfg['external_gap_mm'],threshold_mm=cfg['depth_mm'],
                      views_deg=cfg['views_deg'],max_loss_pct=cfg['max_loss_pct'],max_add_pct=cfg['max_add_pct']),
-         on_prior_project=check is not None,grid_sha256=digest(result/'pose-grid.npz'),
-         highest_priority='Retain every acceptable reference pose and the requested path before ranking visible loss.'))
+         on_prior_project=check is not None,grid_sha256=archive['grid'],challenge_sha256=archive['challenge'],
+         recovered_sha256=digest(result/'recovered.json'),clearance_sha256=digest(result/'clearance.json'),
+         repair_count=attempts,repair_limit=retry.limit,
+         highest_priority='Retain every acceptable reference pose and requested path. In automatic mode, check movement clearance on counterexamples before ranking visible loss.'))
     return result

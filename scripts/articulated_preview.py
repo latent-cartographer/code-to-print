@@ -94,7 +94,7 @@ def _page(assembly, report, colors, views, font, page, total, rows):
     def line(x0, x1, y, color=HAIRLINE, width=.75):
         fig.add_artist(Line2D([x0, x1], [y, y], color=color, lw=width, solid_capstyle="butt"))
 
-    label(.034, .949, f'CODE TO PRINT    /    MOTION   {"4.2" if report.get("version") == 4 else "3.0"}', 13, ACCENT, bold=True)
+    label(.034, .949, f'CODE TO PRINT    /    MOTION   {"4.3" if report.get("version") == 4 else "3.0"}', 13, ACCENT, bold=True)
     label(.966, .949, f'{len(assembly.parts):02}   PARTS      /      {len(report["motion"]):02}   PIVOTS'
           f'         •         {page+1:02}   OF   {total:02}', 11, SLATE, bold=True, right=True)
     line(.034, .966, .907, INK, 1.25)
@@ -201,7 +201,7 @@ def pose_sheet(assembly, report, colors, font, out):
     colors = {name: colors.get(name, GOLD) for name in shapes}
     moved = {n: s.transform(np.array(pose["transforms"][n])[:3]) for n, s in shapes.items()}
     fig = Figure(figsize=(16, 10), facecolor=PAPER)
-    fig.text(.034, .943, f'CODE TO PRINT    /    POSE   {"4.2" if report.get("version") == 4 else "3.0"}',
+    fig.text(.034, .943, f'CODE TO PRINT    /    POSE   {"4.3" if report.get("version") == 4 else "3.0"}',
              color=ACCENT, fontsize=13, weight="bold")
     fixed = not report["motion"]
     title = "FIXED ASSEMBLY" if fixed else f'{pose["samples"]:02}   PATH SAMPLES      /      LOCAL AXES'
