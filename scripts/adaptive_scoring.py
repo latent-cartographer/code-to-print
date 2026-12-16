@@ -81,7 +81,10 @@ def targets_for(name):
     if name in ("lower", "torso"):
         return {"X": [-10, 10], "Y": [-10, 10], "Z": [-35, 35]}
     if name.startswith("upper_arm_"):
-        return {"X": [-15, 45], "Y": [-25, 25], "Z": [-50, 50]}
+        # The automatic shoulder frame uses world +Z as local X on both
+        # sides. A forward sweep therefore changes sign under reflection.
+        forward = [-45, 15] if name == "upper_arm_pos_x" else [-15, 45]
+        return {"X": forward, "Y": [-25, 25], "Z": [-50, 50]}
     return {"X": [-15, 15], "Y": [-15, 15], "Z": [-60, 60]}
 
 

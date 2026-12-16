@@ -87,6 +87,15 @@ def spherical(parent,child,pose,options,*,whole,profile,gap):
     return base,cap,info
 
 
+def validate_displacement(mesh,changed,pick):
+    require(np.array_equal(mesh.faces,changed.faces) and
+            np.array_equal(mesh.vertices[~pick],changed.vertices[~pick]),
+            'land deformation outside selected vertices')
+    moved=pick[mesh.faces].any(axis=1)
+    require(moved.any() and np.min(np.sum(changed.face_normals[moved]*mesh.face_normals[moved],axis=1))>.70 and
+            changed.volume>mesh.volume,'invalid contact lands')
+
+
 def apply_lands(mesh,cut,transform,gap):
     """Four smooth lands only on the existing spherical bore in joint coordinates."""
     j=cut['joints'][0]
@@ -107,8 +116,10 @@ def apply_lands(mesh,cut,transform,gap):
     scale=(np.sqrt((r+gap)**2-z[pick]**2)/radius-1)*w[pick]
     changed=mesh.copy()
     changed.vertices[pick]+= np.einsum("ij,kj->ik",p[pick,:2]*scale[:,None],local[:3,:2])
-    require(np.min(np.sum(changed.face_normals*mesh.face_normals,axis=1))>.70 and
-            changed.volume>mesh.volume,'invalid contact lands')
+    # A remote unmodified triangle can have a zero unit normal in trimesh
+    # at machine precision. Only triangles incident to moved vertices can
+    # invert. All triangles still pass the solid and exported STL checks.
+    validate_displacement(mesh,changed,pick)
     j.update(land_gap_mm=gap,land_vertices=int(pick.sum()),
              holding_method='integral four-land bore, measure before adding a shim',
              hardware='',assembly_note='清理槽口和支撑，保留四瓣内侧触点。原样试装并测保持力。')
@@ -184,7 +195,10 @@ def make_scene(kit,source,cfg,profile,out,*,sweep_cache=None):
             mesh=to_mesh(a.parts[n].transform(t[:3]))
             spec=cfg['ball_joints'].get(n,{})
             if 'land_gap_mm' in spec:
-                mesh=apply_lands(mesh,cuts[n],t,spec['land_gap_mm'])
+                try:
+                    mesh=apply_lands(mesh,cuts[n],t,spec['land_gap_mm'])
+                except ValueError as exc:
+                    raise JointBuildFailure(n,exc) from exc
                 j=cuts[n]['joints'][0]
                 j['contact_profile']=spec
                 j['insertion']=cuts[n]['insertion']={'status':'requires_final_mesh_check'}

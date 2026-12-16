@@ -219,11 +219,19 @@ def check_pose(assembly, report, angles):
 def preview_pose(assembly, report):
     """Produce a moderate, checked demonstration pose, reducing its size if required."""
     angles = {}
+    active = {row["child"] for row in report["motion"]}
+    # For tied ranges mirror the viewing pose with the active arm. Explicit
+    # poses are processed by check_pose directly, never by this heuristic.
+    mirror = {"upper_arm_pos_x", "hand_pos_x"} if "upper_arm_pos_x" in active else set()
+    if mirror and "upper_arm_neg_x" not in active:
+        mirror.add("head")
     for joint in report["motion"]:
         name = joint["child"]
         axis = max(joint["axes"], key=lambda a: max(a["max_deg"], -a["min_deg"]))
         lo, hi = axis["min_deg"], axis["max_deg"]
         limit = hi if hi >= -lo else lo
+        if axis["label"] == "Z" and name in mirror and hi == -lo:
+            limit = lo
         if name == "torso" and lo < -15:
             limit = lo
         target = {"head": 32, "torso": 15, "shin_neg_x": 50, "shin_pos_x": 18}.get(name, 36)

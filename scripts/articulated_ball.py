@@ -30,6 +30,36 @@ def _cut_radius(child, pose, ball_radius):
     return float(reach + max(1., .45*ball_radius))
 
 
+def _flat_residue(fragment):
+    """A Boolean can return a detached coplanar tetrahedron at a rejoined cut.
+
+    Only an isolated simple four-face sliver with no resolvable thickness
+    qualifies. Never use the general interference tolerance to delete shells.
+    """
+    if fragment.num_tri()!=4 or abs(fragment.volume())>1.e-12:
+        return False
+    xyz=np.asarray(fragment.to_mesh64().vert_properties[:, :3])
+    if xyz.shape!=(4,3) or not np.isfinite(xyz).all():
+        return False
+    scales=np.linalg.svd(xyz-xyz.mean(axis=0),compute_uv=False)
+    ulp=np.spacing(max(1.,float(np.abs(xyz).max())))
+    return bool(scales[0]<1. and scales[-1]<=min(1.e-11,64*ulp))
+
+
+def _stud_shell(base):
+    """Keep the original outer boundary byte-for-byte or fail on a real split."""
+    pieces=base.decompose()
+    if len(pieces)==1:
+        return base,None
+    require(len(pieces)==2,'ball stud: multiple shells, adjust the cut or repair input')
+    main,fragment=sorted(pieces,key=lambda x:abs(x.volume()),reverse=True)
+    require(_flat_residue(fragment) and main.volume()>EPS and
+            abs(base.volume()-main.volume())<=1.e-9,
+            'ball stud: multiple shells, adjust the cut or repair input')
+    return main,dict(faces=fragment.num_tri(),signed_mm3=fragment.volume(),
+                     bounds_mm=list(fragment.bounding_box()))
+
+
 def make_ball(parent, child, frame, options):
     """Return two world-space solids and the actual pivot, socket and snap-fit data.
 
@@ -103,7 +133,8 @@ def make_ball(parent, child, frame, options):
     moat = _cylinder(outer, -.1, root) - _cylinder(sleeve, -.2, root+.1)
     slot = Solid.cube((2*sleeve+flex_gap, slit, root+.1), center=True).translate((0, 0, (root-.1)/2))
     cap = child - world(bowl + moat + slot + slot.rotate((0, 0, 90)))
-    check_part(base, "ball stud")
+    base,residue=_stud_shell(base)
+    require(volume(base)>EPS, "ball stud: empty part")
     check_part(cap, "ball socket")
     require(volume(base ^ cap) <= EPS, "ball: interference at rest")
 
@@ -128,4 +159,6 @@ def make_ball(parent, child, frame, options):
                 assembly_note="先用试件试装。清除球窝、十字槽与环槽残料，沿轴线轻压入四瓣卡口。"
                               "若发白或明显卡滞，立即停止。若松，在球窝赤道相对两瓣内侧各贴一小片弹性衬垫，"
                               "避开卡口与槽口，再验证持姿和拔出阻力。")
+    if residue is not None:
+        info['coplanar_residue']=residue
     return base, cap, info
