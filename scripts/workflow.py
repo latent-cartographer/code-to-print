@@ -1,7 +1,8 @@
-"""Code-to-Print 4.1. Route explicit tasks and seal a checked, experimental delivery."""
+"""Code-to-Print 4.2. Route explicit tasks and seal a checked, experimental delivery."""
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 from importlib.util import find_spec
 import json
@@ -18,12 +19,12 @@ from slice_check import read,save,digest,ROOT
 from assembly_geometry import require
 from compare_kits import master_files,candidates,plates,slice_all,summarize
 
-VERSION='4.1.0'
+VERSION='4.2.0'
 GOALS=('appearance','fixed','motion','video')
 SCRIPTS=ROOT/'scripts'
 COMMANDS={'master':'master_for_print.py','split':'split_for_print.py','views':'prep_and_split.py',
           'orient':'orientation_variants.py','slice':'slice_check.py','cleanup':'cleanup_log.py',
-          'video-qa':'verify_video.py','manifest':'kit_manifest.py'}
+          'video-qa':'verify_video.py','manifest':'kit_manifest.py','posture':'posture.py'}
 
 
 def doctor():
@@ -40,14 +41,26 @@ def doctor():
     for name in [*COMMANDS.values(),'adaptive_planner.py','physical_review.py','compare_kits.py','plate_audit.py',
                  'render_model_showcase.mjs','synth_showcase_audio.mjs','release_report.py']:
         require((SCRIPTS/name).is_file(),f'missing module {name}')
+    for file in ['scripts/native/depth.cpp','scripts/native/overlap.cpp','scripts/film/print/camera.mm',
+                 'scripts/film/product/camera.mm','assets/a1-room.zip','templates/revision_example.json',
+                 'scripts/revision_audit.py','scripts/revision_study.py','scripts/revision_print.py',
+                 'scripts/revision_report.py','scripts/visible_screen.py','scripts/visible_surface.py',
+                 'scripts/revision_motion.py','scripts/revision_geometry.py','scripts/camera_plan.py']:
+        require((ROOT/file).is_file(),f'missing 4.2 workflow asset {file}')
     source=hashlib.sha256()
-    for p in sorted([ROOT/'ctp',*SCRIPTS.glob('*.py'),*SCRIPTS.glob('*.mjs'),*(ROOT/'templates').glob('*.json')]):
+    for p in sorted([ROOT/'ctp',*(p for p in SCRIPTS.rglob('*') if p.is_file()
+            and p.suffix in ('.py','.mjs','.cpp','.h','.mm','.metal')),*(ROOT/'templates').glob('*.json'),
+            ROOT/'assets/a1-room.zip',ROOT/'uv.lock',ROOT/'package-lock.json']):
         source.update(p.relative_to(ROOT).as_posix().encode()+b'\0'+bytes.fromhex(digest(p)))
     video=all(shutil.which(n) for n in ('ffmpeg','ffprobe','node')) and (ROOT/'node_modules/three/package.json').exists()
     chrome=Path(os.getenv('CHROME_PATH','/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'))
     return dict(version=VERSION,root=str(ROOT),commit=commit or 'source archive',
                 dirty=bool(commit and git('status','--porcelain')),code_sha256=source.hexdigest(),
                 python=sys.version.split()[0],capabilities=dict(master=True,adaptive=True,local_fit=True,
+                surface_compare=bool(shutil.which('clang++') or shutil.which('g++')),
+                pose_retention=True,mixed_plate=True,posture=True,revision_identity=True,
+                camera_metal=bool(sys.platform=='darwin' and shutil.which('clang++') and shutil.which('ffmpeg')
+                                  and shutil.which('ffprobe')),
                 slice_adapter='Bambu Studio A1 CLI via --studio',showcase=bool(video and chrome.is_file())))
 
 
@@ -121,6 +134,23 @@ def seal(root,strict=False):
                  slicing='sliced' if done==count else 'pending',plates=count,sliced=done,
                  video='decoded' if stages['showcase'] else 'not_requested',physical_fit='pending',
                  toolpath_review='pending',kit_readback=audits,version=VERSION)
+    from posture import prepare
+    prepare(root)
+    if task.get('revision'):
+        from revision_audit import audit
+        from revision_report import guides
+        release['revision']=audit(root,seal=True)
+        native=len(release['revision'].get('plates',{}))
+        release['plates']+=native
+        release['sliced']+=native
+        data['revision']=release['revision']
+        save(root/'comparison.json',data)
+        guides(root)
+    if (root/'visible-screen.json').exists():
+        from visible_screen import verify_candidates
+        release['surface_review']=verify_candidates(root)
+    elif stages['adaptive']:
+        release['surface_screen']='not_performed'
     save(root/'release.json',release)
     report(root,data,release)
     build(root)
@@ -148,13 +178,39 @@ def archive(root,path):
     return digest(path)
 
 
+@contextmanager
+def stage_workspace(dest,keep):
+    if not keep:
+        with tempfile.TemporaryDirectory(dir=dest.parent,prefix='.ctp-')as work:
+            yield Path(work)
+    else:
+        path=dest.with_name(dest.name+'.partial')
+        path.mkdir()
+        print('Staging in',path,flush=True)
+        yield path
+
+
 def execute(a):
     from master_spec import read_object,resolve
     from master_for_print import DEFAULT_SPEC,TEMPLATES_DIR
-    for file in (a.source,a.spec,a.preferences,a.recipe,a.pose,a.studio):
+    for file in (a.source,a.spec,a.preferences,a.recipe,a.pose,a.studio,a.revision,a.prior_project,a.prior_reprint,a.view_sheet):
         if file:require(file.is_file(),f'file not found: {file}')
     require(not (a.recipe or a.pose) or 'motion' in a.goals,'recipe/pose require motion')
     status=doctor()
+    require(not a.prior_project or a.revision,'--prior-project requires --revision')
+    require(not a.prior_reprint or (a.prior_project and a.studio),'--prior-reprint requires a baseline and --studio')
+    revision=read_object(a.revision) if a.revision else None
+    snapshots=[f.name for f in (a.source,a.spec,a.recipe,a.revision,a.preferences,a.pose) if f]
+    require(len(snapshots)==len(set(snapshots)), 'input file names collide in the evidence directory')
+    if a.revision:
+        from revision_core import validate_spec
+        validate_spec(revision)
+        require('motion' in a.goals and status['capabilities']['surface_compare'],'revision requires motion and C++17')
+        require(not revision.get('prior_project_sha256') or (a.prior_project and digest(a.prior_project)==revision['prior_project_sha256']),
+                'expected the actual previous print project')
+        require(not revision.get('source_sha256') or digest(a.source)==revision['source_sha256'],'wrong input for revision profile')
+        if a.studio and 'video' in a.goals:
+            require(status['capabilities']['camera_metal'],'A1 camera requires macOS Metal, clang++ and FFmpeg')
     require('video' not in a.goals or status['capabilities']['showcase'],'missing Node, three, Chrome or FFmpeg')
     _,_,template=resolve(DEFAULT_SPEC,TEMPLATES_DIR,a.spec,a.preferences)
     if a.studio:require(template is not None,'no compatible slicer template')
@@ -163,16 +219,46 @@ def execute(a):
     dest=a.out_dir.resolve()
     require(not dest.exists(),f'choose new --out-dir, {dest} already exists')
     dest.parent.mkdir(exist_ok=True,parents=True)
-    with tempfile.TemporaryDirectory(dir=dest.parent,prefix='.ctp-') as wd:
-        root=Path(wd)
+    with stage_workspace(dest,a.keep_work) as root:
         save(root/'task.json',task_list(a.source,a.goals,stance=a.stance,step_deg=a.step_deg,recipe=recipe,
-                                       pose=pose,version=VERSION,code_sha256=status['code_sha256']))
+                                       pose=pose,version=VERSION,code_sha256=status['code_sha256'],commit=status['commit'],
+                                       source_dirty=status['dirty'],revision=revision,
+                                       prior_sha256=digest(a.prior_project) if a.prior_project else None,
+                                       prior_reprint_sha256=digest(a.prior_reprint) if a.prior_reprint else None,
+                                       revision_sliced=bool(revision and a.studio),
+                                       revision_film=bool(revision and a.studio and 'video' in a.goals),
+                                       historical_views_sha256=digest(a.view_sheet) if a.view_sheet else None,
+                                       external_reconstruction=False,printed=False))
+        inputs=root/'inputs'
+        inputs.mkdir(exist_ok=True)
+        for f in (a.source,a.spec,a.recipe,a.revision,a.preferences,a.pose):
+            if f:shutil.copyfile(f,inputs/f.name)
+        if a.view_sheet:
+            sheet=inputs/('reference_sheet'+a.view_sheet.suffix)
+            shutil.copyfile(a.view_sheet,sheet)
+            subprocess.run([sys.executable,'-B',SCRIPTS/'prep_and_split.py','split',sheet,'-o',root/'views'],check=True)
+            subprocess.run([sys.executable,'-B',SCRIPTS/'prep_and_split.py','anatomy-qa',root/'views/01_front.png',
+                            '-o',root/'views/anatomy_qa_grid.png'],check=True)
         args=[sys.executable,'-B',SCRIPTS/'master_for_print.py',a.source,'--out-dir',root/'master']
         for key,val in [('spec',a.spec),('preferences',a.preferences),('name',a.name)]:
             if val:args+=['--'+key,val]
         subprocess.run(args,check=True)
         candidates(root,a.goals,recipe,a.step_deg,a.stance,pose)
-        if a.studio:slice_all(root,a.studio)
+        if 'motion' in a.goals and status['capabilities']['surface_compare']:
+            from visible_screen import compare_candidates
+            compare_candidates(root)
+        if a.studio:slice_all(root,a.studio.resolve())
+        if revision:
+            from revision_study import study
+            with tempfile.TemporaryDirectory(prefix='ctp42-stage-')as tmp:
+                work=Path(tmp).resolve()
+                study(root,revision,a.prior_project,work)
+                if a.studio:
+                    from revision_print import generate
+                    generate(root,a.studio.resolve(),a.prior_project,work,previous_reprint=a.prior_reprint)
+                    if 'video' in a.goals:
+                        from revision_video import render_revision
+                        render_revision(root,work)
         if 'video' in a.goals:render(root)
         seal(root,bool(a.studio))
         require(not dest.exists(),'output path changed during run')
@@ -193,12 +279,18 @@ def cli():
     for name in ['spec','recipe','preferences','studio','pose','out-dir']:
         r.add_argument('--'+name,type=Path,required=name=='out-dir')
     r.add_argument('--name')
+    r.add_argument('--view-sheet',type=Path,help='Recheck the historical four-view sheet separately')
+    r.add_argument('--revision',type=Path,help='Search from the master, verify movement, and prepare mixed A1 plates')
+    r.add_argument('--prior-project',type=Path,help='Actual previous, unsliced Bambu project for minimum reprint')
+    r.add_argument('--prior-reprint',type=Path,help='Check a previous patch plate for already printed replacements')
+    r.add_argument('--keep-work',action='store_true',help='Retain .partial evidence on failure, never mark it as complete')
     r.add_argument('--goals',choices=GOALS,nargs='+',required=True)
     r.add_argument('--stance',choices=('biped','stand','handheld'),default='biped')
     r.add_argument('--step-deg',type=float,default=1)
     for name in ('seal','verify','zip','compare','slice-all','render'):
         c=sub.add_parser(name)
         c.add_argument('root',type=Path)
+        if name=='verify':c.add_argument('--deep',action='store_true',help='re-decode every frame and validate revision inputs')
         if name=='seal':c.add_argument('--require-slices',action='store_true')
         if name=='zip':c.add_argument('file',type=Path)
         if name=='slice-all':c.add_argument('--studio',required=True,type=Path)
@@ -215,6 +307,12 @@ def cli():
             from release_report import validate_index
             inventory=verify(root)
             validate_index(root)
+            if (root/'visible-screen.json').is_file():
+                from visible_screen import verify_candidates
+                require(verify_candidates(root)==read(root/'release.json')['surface_review'],'surface report changed')
+            if (root/'revision').is_dir():
+                from revision_audit import audit
+                require(audit(root,deep=a.deep)==read(root/'release.json')['revision'],'release differs from revision audit')
             print('verified',inventory['file_count'],'files')
         elif a.action=='zip':print(archive(root,a.file.resolve()))
         elif a.action=='seal':print(seal(root,a.require_slices)['status'])

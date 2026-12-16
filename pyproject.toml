@@ -1,6 +1,6 @@
 [project]
 name = "code-to-print-skill"
-version = "4.1.0"
+version = "4.2.0"
 description = "Reusable Code-to-Print DFM, Mesh Repair, Custom Base & Bambu Studio 3MF Mastering Toolkit"
 requires-python = ">=3.11,<3.13"
 dependencies = [

@@ -37,18 +37,25 @@ def report(root,data,release):
         return f'<article>{x}</article>'
     b=[]
     def emit(s):b.append(s)
-    emit(f'<!doctype html><html lang="zh-CN"><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>{title} · V4.1</title>')
+    emit(f'<!doctype html><html lang="zh-CN"><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>{title} · V4.2</title>')
     emit("""<style>
 *{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:auto;background:#f6f6f2;color:#192c38;font:15px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;max-width:1200px;padding:0 4vw 60px}a{color:#006c6a;text-decoration:underline;text-underline-offset:4px}a:hover{color:#a34718}header{display:flex;align-items:center;justify-content:space-between;padding:24px 0;border-bottom:2px solid #1b3444;font-size:12px;font-weight:700;letter-spacing:1px}nav{display:flex;gap:16px;flex-wrap:wrap}h1,h2,h3{line-height:1.25;letter-spacing:-.02em;margin:14px 0}h1{font-size:clamp(26px,4.5vw,54px)}h2{font-size:25px;margin-top:44px}h3{font-size:17px}p{margin:10px 0}small,.muted{color:#4a606c;font-size:13px}.hero{display:grid;grid-template-columns:1fr 1.08fr;gap:22px;align-items:center;margin:32px 0}img{display:block;width:100%;height:auto;border-radius:8px}.eyebrow{color:#006860;letter-spacing:2px;font-size:12px;font-weight:700}.hero img{background:#101922}.warning{background:#ffebcf;padding:13px 16px;border-left:3px solid #b26129;border-radius:3px;color:#733711}.tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px}article,details,.grid{background:white;border:1px solid #d9e0e0;border-radius:10px;padding:14px 18px;margin-bottom:12px}article{margin:0}details{scroll-margin-top:15px}summary{cursor:pointer;font-weight:700;padding:4px 0}summary:focus-visible,a:focus-visible{outline:3px solid #168482}table{width:100%;border-collapse:collapse;text-align:right;font-size:14px;white-space:nowrap;font-variant-numeric:tabular-nums}td,th{padding:11px 12px;border-bottom:1px solid #e6ebeb}th{color:#516470;font-size:13px}td:first-child,th:first-child{text-align:left}tbody tr:hover{background:#e6f4f0}.grid{overflow:auto;padding:2px 8px 10px}.links{display:flex;gap:15px;flex-wrap:wrap;margin:12px 0}.plate{padding:12px 0;border-top:1px solid #e2e8e5}.pill{font-size:12px;background:#e4f0ec;padding:4px 9px;border-radius:4px;color:#125e53}.inline{display:flex;gap:16px;align-items:center}.inline img{width:108px}.steps{counter-reset:k}.steps article h3:before{counter-increment:k;content:"0" counter(k) "  /  ";color:#377b72;font-size:12px;letter-spacing:1px}
 @media(max-width:700px){.tiles,.hero{grid-template-columns:1fr}header{align-items:flex-start;gap:16px;flex-direction:column}.inline img{width:74px}body{padding:0 14px 30px}}@media print{.hero,.tiles{display:block}article,details{break-inside:avoid}nav{display:none}.grid{overflow:visible}td,th{padding:5px;font-size:10px}}
-</style><body><header>CODE TO PRINT　/　4.1<nav><a href="#models">方案</a><a href="#plates">分盘</a><a href="#acceptance">验收</a></nav></header>""")
+</style><body><header>CODE TO PRINT　/　4.2<nav><a href="#models">方案</a><a href="#plates">分盘</a><a href="#acceptance">验收</a></nav></header>""")
+    if release.get('revision'):
+        b[-1]=b[-1].replace('<nav>','<nav><a href="#revision">选用方案</a>')
     emit(f'<section class=hero><div><div class=eyebrow>数字样机　/　{release["sliced"]} OF {release["plates"]} PLATES SLICED</div><h1>{title}</h1>')
     emit(f'<p>{height:g} mm 人物高度　·　{escape(info["printer"])}　·　{info["nozzle_mm"]} mm 喷嘴<br>{escape(info["material"])}　·　{info["density_g_cm3"]} g/cm³　·　层高 {info["process"].get("layer_height_mm","待定")} mm</p>')
     emit('<p class=warning>实验交付。实物清理、附着、试装及承重尚待验证，请勿直接批量打印。</p>')
     emit('<div class=links>'+link('master/dfm_report.json','母版检查')+link('master/effective_spec.json','生效规格')+link('task.json','任务清单')+'</div></div>')
     emit('<a href="master/qa_contact_sheet.png"><img src="master/qa_contact_sheet.png" alt="六视角与悬垂检查"></a></section>')
+    if release.get('revision') and (root/'revision/plates.json').is_file():
+        emit('<p>上方为母模规格。下方单件层高按各自工程文件与实际切片记录执行。</p>')
     if release['geometry']!='checked':
         emit('<p class=warning>足部接触无法确认，请人工复核底面和支撑工况。</p>')
+    if release.get("revision"):
+        from revision_report import section
+        emit(section(root,link))
     if details:
         emit('<div class="tiles steps">'+''.join(card(f'<h3>{escape(h)}</h3><p>{escape(t)}</p>') for h,t in details)+'</div>')
     emit('<h2 id=models>方案比较</h2><p>以下为正式件单次切片估算，试件单列。支撑按相对挤出量和材料密度估算，已包含在总耗材内。各套件单独选择。</p>')
@@ -93,17 +100,23 @@ def report(root,data,release):
         emit('<div class=links>'+''.join(link(folder+f,t) for f,t in links if (root/folder/f).is_file())+'</div>')
         for row in data['plates'][key]:plate(row)
         emit('</details>')
+    if (root/'visible-screen.json').is_file():
+        need=[k for k,s in release.get('surface_review',{}).items() if s=='review']
+        emit('<p>'+link('visible-screen.json','原方案可见表面初筛')+'　需复核方案　'+escape('、'.join(need) or '无')+'</p>')
+    if release.get('surface_screen')=='not_performed':
+        emit('<p class=warning>本次未执行可见表面初筛，需另行复核。</p>')
     emit('<h2 id=acceptance>验收依据</h2>')
     if info.get('socket_path'):
         s=info['socket_path']
         emit(f'<p>分体脚槽垂直装入采样 {s["readback"]["samples"]} 处，补切前干涉 {s["before"]["hits"]} 处，回读后 {s["readback"]["hits"]} 处。离散采样未覆盖打印收缩与手工装配误差。</p>')
     if release['video']=='decoded':
+        emit('<h3>未分件母模展示</h3>')
         videos=read(root/'video/validation.json')['files']
         emit('<div class=tiles>'+''.join(card('<h3>'+link('video/'+v['path'],k+' 展示视频')+'</h3>'+
             f'<p>{v["width"]} × {v["height"]}　{v["fps"]:g} fps　{v["frames"]} 帧</p>'+
             f'<img loading=lazy src="video/out/contact_sheet_{k}.png" alt="构图预览">') for k,v in videos.items())+'</div>')
     emit('<div class=links>')
-    for f,t in [('release.json','逐盘验收'),('comparison.json','比较数据'),('cleanup.csv','实测记录空表'),
+    for f,t in [('posture.csv','持姿记录空表'),('release.json','逐盘验收'),('comparison.json','比较数据'),('cleanup.csv','实测记录空表'),
                 ('video/validation.json','解码核验'),('views/views_preview.png','四视图'),('views/anatomy_qa_grid.png','局部抽查'),
                 ('inputs/E-orientation.json','朝向筛选'),('evidence/experiments.json','工艺对照'),('evidence/regression.json','回归记录'),
                 ('README.md','使用说明')]:

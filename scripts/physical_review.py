@@ -1,4 +1,4 @@
-"""Read back print-oriented STLs for V4.1 fit witnesses and a two-foot stance screen."""
+"""Read back print-oriented STLs for V4.2 fit witnesses and a two-foot stance screen."""
 from __future__ import annotations
 
 import json
@@ -178,14 +178,15 @@ def _guide(report):
                      f'| {fmt(mid["margin_mm"])} | {fmt(row["overhang_gt45_mm2"])} |')
     lines += ["", "## 局部试配", ""]
     if trace["pairs"] or trace["skipped"]:
-        lines.append(f'已回读 {trace["part_count"]} 个同向局部试件，分 {trace["plate_count"]} 盘。'
+        layout = "与通用试片同盘" if trace.get("combined") else f'分 {trace["plate_count"]} 盘'
+        lines.append(f'已回读 {trace["part_count"]} 个同向局部试件，{layout}。'
                      f'跳过 {len(trace["skipped"])} 处。详见 [同向局部试配](local_fit/fit.md)。')
     else:
         lines.append("无活动接头，不生成活动局部试件。")
     return "\n".join(lines)+"\n"
 
 
-def review_kit(out: Path, stance="biped") -> dict:
+def review_kit(out: Path, stance="biped", *, combined=False) -> dict:
     """Call before publishing a complete split_for_print working directory."""
     out = Path(out)
     assembly = json.loads((out/"assembly.json").read_text(encoding="utf-8"))
@@ -201,8 +202,8 @@ def review_kit(out: Path, stance="biped") -> dict:
                 f"{k}: STL differs from assembly report")
         meshes[k] = mesh
     standing = standing_screen(meshes, assembly["parts"], motion["pose"]["transforms"], stance)
-    report = dict(version="4.1", source_sha256=assembly["source_sha256"], standing=standing,
-                  printability=print_screen(meshes), local_fit=export_local(out, assembly, meshes))
+    report = dict(version="4.2", source_sha256=assembly["source_sha256"], standing=standing,
+                  printability=print_screen(meshes), local_fit=export_local(out, assembly, meshes, combined=combined))
     (out/"physical_review.json").write_text(json.dumps(report, ensure_ascii=False, indent=2,
                                                       allow_nan=False)+"\n", encoding="utf-8")
     (out/"physical_review.md").write_text(_guide(report), encoding="utf-8")

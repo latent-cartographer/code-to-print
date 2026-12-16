@@ -36,7 +36,7 @@ def hardware_path(base, cap, matrix, info):
     return path
 
 
-def moving_cut(assembly, cut, wall):
+def moving_cut(assembly, cut, wall, *, builder=None):
     parent, child, origin, axes = assembly.cut_frame(cut)
     require(len(cut["joints"]) == 1, "each moving cut must have exactly one pivot")
     joint = cut["joints"][0]
@@ -65,6 +65,8 @@ def moving_cut(assembly, cut, wall):
         from articulated_swivel import make_swivel as make
     else:
         make = make_hinge if kind == "hinge" else make_ball
+    if builder is not None:
+        make = builder
     new_base, new_cap, info = make(base, cap, pose, dict(options, min_wall_mm=wall))
     # Reserve the pivot neighbourhood on both sides. Even a later fixed
     # socket must not cut through a moving surface or a hardware seat.

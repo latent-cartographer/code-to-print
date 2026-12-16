@@ -125,7 +125,7 @@ def _sample(source, transform, cut, parent):
     return payload, actual, details
 
 
-def export_local(out, assembly, meshes):
+def export_local(out, assembly, meshes, *, combined=False):
     from split_for_print import pack, save_plates
     bed = assembly["build_volume_mm"]
     targets = [c for c in assembly["cuts"] if c["joints"][0]["type"] in LABELS]
@@ -157,6 +157,11 @@ def export_local(out, assembly, meshes):
         for key, (payload, mesh, _) in parts.items():
             (folder / f"{key}.stl").write_bytes(payload)
             coupons[key] = mesh
+    if combined:
+        # Placement, orientation and per-object heights are derived from the native project later.
+        report.update(part_count=len(coupons), combined=True)
+        _guide(folder, report)
+        return report
     placements = pack(coupons, bed)
     save_plates(coupons, placements, folder)
     for pair in pairs:
@@ -177,12 +182,15 @@ def _guide(folder, report):
              "截短会改变力臂、打印高度、散热、支撑边界和局部刚度。另行检查首层与支撑，不把局部结果直接当作正式持姿实测。",
              "逐层检查开口、悬空面、孔槽和支撑可移除性。记录实际耗材、喷嘴、层高、方向及清理情况。",
              "平面贴床值取三顶点距床都小于 0.001 mm 的面片，实际首层查看切片器。", ""]
+    if report.get('combined'):
+        lines += ["本次与通用试片同盘。按 [A1 试配盘](../../plates/A1-v4.2-samples.3mf) 的对象名查找。", ""]
     for i, pair in enumerate(report["pairs"], 1):
         lines += [f'## {i} · {pair["child"]} · {LABELS[pair["type"]]}', "",
                   "| 文件 | 试件 | 取自 | +Z 夹角 | 原件→试件参考高 mm | 平面贴床 mm² |",
                   "|---|---|---|---|---|---|"]
         for key, part in pair["parts"].items():
-            lines.append(f'| plate_{part["plate"]:02d}.3mf | {key}（{part["role"]}） | {part["original_part"]} '
+            file = 'A1-v4.2-samples.3mf' if report.get('combined') else f'plate_{part["plate"]:02d}.3mf'
+            lines.append(f'| {file} | {key}（{part["role"]}） | {part["original_part"]} '
                          f'| {part["angle_from_up_deg"]:g}° | {part["original_reference_z_mm"]:.2f} → '
                          f'{part["sample_reference_z_mm"]:.2f} | {part["bed_contact_mm2"]:.2f} |')
         lines += ["", pair["hardware"], pair["assembly_note"], ""]

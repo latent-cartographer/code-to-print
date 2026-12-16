@@ -66,7 +66,7 @@ class Swivel:
                 _cylinder((self.groove+self.wall)*SECANT, 0, self.depth+self.wall))
 
 
-def make_swivel(parent, child, frame, options):
+def make_swivel(parent, child, frame, options, *, crown=None):
     """Build and test a snap-in pivot on local +Z. The diameter is the head OD."""
     fit = Swivel(options)
     pose = np.asarray(frame, float)
@@ -90,8 +90,19 @@ def make_swivel(parent, child, frame, options):
     # Split the crown into four independent fingers. On large pivots a central
     # recess limits the thickness of the bending section. Both ramps are 45°.
     inner = max(0., shaft-1.35)
+    # Keep the original female ramp while adjusting the free end only.
+    female_shoulder, female_crest = shoulder, crest
+    land = crest+.40
+    if crown is not None:
+        r += crown['tip_growth_mm']
+        crest -= crown['crest_back_mm']
+        land -= crown['tip_growth_mm']
+        shoulder = crest-(r-shaft)
+        capture = r-bore
+        require(bore < r < groove-.035 and land>crest and crest-capture>female_shoulder-FACE_GAP,
+                'adjustment would jam or lose the swivel')
     quarter = _lathe([(inner, -.08), (shaft, -.08), (shaft, shoulder), (r, crest),
-                      (r, crest+.40), (shaft-.15, tip), (inner, tip)])
+                      (r, land), (shaft-.15, tip), (inner, tip)])
     quarter = quarter.trim_by_plane((1, 0, 0), slot/2).trim_by_plane((0, 1, 0), slot/2)
     root = _cylinder(shaft+ROOT_LIP, -FACE_GAP-.35, 0)
 
@@ -99,8 +110,8 @@ def make_swivel(parent, child, frame, options):
         crown = Solid.batch_boolean([finger.rotate((0, 0, a)) for a in range(0, 360, 90)], md.OpType.Add)
         return rest + world(root + crown)
 
-    hole = _lathe([(0, -.1), (bore, -.1), (bore, shoulder-FACE_GAP),
-                   (groove, crest-FACE_GAP), (groove, depth), (0, depth)])
+    hole = _lathe([(0, -.1), (bore, -.1), (bore, female_shoulder-FACE_GAP),
+                   (groove, female_crest-FACE_GAP), (groove, depth), (0, depth)])
     base = stud(quarter)
     cap = child - world(hole)
     check_part(base, "swivel shaft")
@@ -135,4 +146,7 @@ def make_swivel(parent, child, frame, options):
                 hardware="", assembly_note="先用韧性材料打印试件。清除十字槽、孔口和内环槽残料。"
                 "轴头对准孔口，沿轴线缓慢压入，待四瓣回弹后轻拉确认防脱，再试转。"
                 "卡滞、开裂或发白时立即停止。")
+    if crown is not None:
+        require(path["remaining_slot_mm"]>.24,"swivel: insufficient residual slot width")
+        info.update(crest_mm=crest,tip_diameter_mm=2*r,contact_profile=crown)
     return base, cap, info

@@ -1,8 +1,16 @@
-# Code-to-Print V4.1
+# Code-to-Print V4.2
 
-[快速开始与验收](references/workflow41.md) · [使用说明](SKILL.md) · [关节实测](references/holding_v41.md)
+[4.2 快速开始与验收](references/workflow42.md) · [基础操作](references/workflow41.md) · [使用说明](SKILL.md) · [关节实测](references/holding_v41.md)
 
-从本地模型生成可核验的打印候选、关节方案、切片证据与可选展示视频。保留独立的 V4.0 仓库。
+从本地模型生成可核验的打印候选、关节方案、切片证据与可选展示视频。本版独立于 V4.0、V4.1，保留旧版与旧项目。
+
+## V4.2 新增功能
+
+- 比较母模、旧件和候选分件的局部后退、前凸、新增轮廓，按原轮廓与球面重新选切口。
+- 按旧姿态逐样本复测，跟踪轴心、手掌轨迹、装配路径和负载。以实际旧 3MF 复查补打与复用件。
+- 按对象回读原生 A1 工程和实际层高。生成整套、补打、通用与同向试件、可选独立脚槽底座。
+- 持姿表分开记录扣入、旋转、松手即落、磨合与长时间漂移。用本盘路径同步喷嘴特写，独立校验成片与声轨。
+- 新版命令、参数边界、实测和完整案例见 [4.2 复核流程](references/workflow42.md)。示例仅包含配置，需自行提供对应模型和旧工程。
 
 ## 核心特性 / Highlights
 
@@ -52,7 +60,7 @@ code-to-print/
 ## 安装与环境初始化 / Installation
 
 ```bash
-# 在 V4.1 源码根目录执行
+# 在 V4.2 源码根目录执行
 uv sync --frozen --python 3.11
 npm ci --omit=dev
 ./ctp doctor

@@ -50,7 +50,7 @@ PAGE = r"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>关节选型 · Code to Print V4.1</title>
+<title>关节选型 · Code to Print V4.2</title>
 <style>
 *{box-sizing:border-box} body{margin:0;background:#f6f6f0;color:#183449;font:15px/1.6 system-ui,sans-serif;font-variant-numeric:tabular-nums}
 main{max-width:1370px;margin:auto;padding:28px 4% 44px}header,.row,nav{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
@@ -77,7 +77,7 @@ img{display:block;width:100%;height:auto;border-radius:5px}footer{margin-top:18p
 @media(max-width:860px){.grid{grid-template-columns:1fr}section{padding:15px}.sliders{display:grid;grid-template-columns:1fr 1fr;column-gap:20px}}
 @media(max-width:550px){.sliders{display:block}.scores{grid-template-columns:repeat(3,1fr)}.rank{grid-template-columns:18px 1fr 45px}.rank .track{display:none}}
 </style></head><body><main>
-<header><div><div class="brand">CODE TO PRINT　/　4.1</div><h1>关节选型试算</h1></div><p id="spec"></p></header>
+<header><div><div class="brand">CODE TO PRINT　/　4.2</div><h1>关节选型试算</h1></div><p id="spec"></p></header>
 <div class="banner" id="status" role="status"></div>
 <p>仅对当前通过检查的候选重新排序。改变前一处关节可能影响后续装配，试算不会修改已导出的模型。下载偏好后请重新运行选型和整模检查。</p>
 <div class="grid">
