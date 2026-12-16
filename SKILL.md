@@ -24,7 +24,7 @@ SKILL_DIR="$(cd -P "$(dirname "$SKILL_FILE")" && pwd)"
 "$SKILL_DIR/ctp" doctor
 ```
 
-检查路径、版本 4.3.0、提交、功能和依赖。对可动模型先读 [V4.3 自动重切和验证](references/workflow43.md)。只给原始三维文件时用下面的最小命令。选型、间隙、球心、分件和动作都交给程序。不要把旧项目或模板的尺寸当作新模型的默认值。
+检查路径、版本 4.3.1、提交、功能和依赖。对可动模型先读 [V4.3 自动重切和验证](references/workflow43.md)。只给原始三维文件时用下面的最小命令。选型、间隙、球心、分件和动作都交给程序。不要把旧项目或模板的尺寸当作新模型的默认值。
 
 ```sh
 "$SKILL_DIR/ctp" run model.glb --goals motion --out-dir new_kit

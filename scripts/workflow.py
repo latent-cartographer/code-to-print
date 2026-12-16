@@ -19,7 +19,7 @@ from slice_check import read,save,digest,ROOT
 from assembly_geometry import require
 from compare_kits import master_files,candidates,plates,slice_all,summarize
 
-VERSION='4.3.0'
+VERSION='4.3.1'
 GOALS=('appearance','fixed','motion','video')
 SCRIPTS=ROOT/'scripts'
 COMMANDS={'master':'master_for_print.py','split':'split_for_print.py','views':'prep_and_split.py',

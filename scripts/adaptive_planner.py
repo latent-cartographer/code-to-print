@@ -40,6 +40,9 @@ def initial(source, bed, regions, wall, magnetic, baseline):
         fixed, additions, skipped = propose_shoulders(source, fixed)
         report["decisions"].extend(additions)
         report["skipped"].extend(skipped)
+        if "wrists" in regions:
+            from adaptive_shoulder import recover_gloves
+            recover_gloves(source, fixed, report, magnetic)
     require(fixed["cuts"], "no feasible cut, try a manual --baseline")
     return fixed, report["decisions"], report["skipped"]
 
