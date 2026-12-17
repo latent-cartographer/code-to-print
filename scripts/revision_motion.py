@@ -250,9 +250,13 @@ def entry_paths(screen,spacing=.20,*,contact_masks=None):
             exemption='split pin only, compressed travel checked on construction'
         else:
             exemption='none'
-        if contact_masks and n in contact_masks:
-            require(contact_masks[n][0]==parent and j['type']=='d_peg','invalid elastic exception')
-            exemption='cam on one elastic tab, matching peg only'
+        lands=(contact_masks or {}).get(n,{})
+        if lands:
+            for i,(_,moving) in lands.items():
+                require(0<=i<len(c['joints']) and c['joints'][i]['type']=='d_peg' and
+                        moving==(c['joints'][i].get('peg_on','parent')=='parent'),'invalid elastic exception')
+            exemption=('cam on one elastic tab, matching peg only' if len(lands)==1 else
+                       'elastic cams on matching pegs only')
         def projection(name):
             return np.einsum('ij,j->i',parts[name].to_mesh64().vert_properties[:,:3],axis)
         travel=max(0.,max(projection(i).max()for i in fixed)-min(projection(i).min()for i in mobile))+.5
@@ -267,9 +271,9 @@ def entry_paths(screen,spacing=.20,*,contact_masks=None):
                     other=parts[a].bounding_box()
                     if any(box[k+3]<other[k] or box[k]>other[k+3]for k in range(3)):continue
                     contact=parts[a]^moved
-                    if contact_masks and n in contact_masks and a==parent and b==n:
-                        mask=contact_masks[n][1]
-                        contact=contact-(mask.translate(axis*distance) if contact_masks[n][2] else mask)
+                    if lands and a==parent and b==n:
+                        for mask,moving in lands.values():
+                            contact=contact-(mask.translate(axis*distance) if moving else mask)
                     overlap=volume(contact)
                     require(overlap<=EPS,f'assembly path {n} at {distance:.3f} mm: {a}/{b} overlap {overlap:g}')
                     peak=max(peak,overlap)

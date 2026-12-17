@@ -42,7 +42,7 @@ def doctor():
                  'branches.py','native44.py','delivery45.py','guard45.py','path45.py','path45_scan.py','fit45.py','fit45_tab.py','branch_repair.py','fidelity.py','morphology.py','adaptive_planner.py','physical_review.py','compare_kits.py','plate_audit.py',
                  'render_model_showcase.mjs','synth_showcase_audio.mjs','release_report.py']:
         require((SCRIPTS/name).is_file(),f'missing module {name}')
-    for file in ['scripts/native/depth.cpp','scripts/native/overlap.cpp','scripts/film/print/camera.mm',
+    for file in ['tools/reprint.py','tools/spring_sample.py','scripts/native/depth.cpp','scripts/native/overlap.cpp','scripts/film/print/camera.mm',
                  'scripts/film/product/camera.mm','assets/a1-room.zip','templates/revision_example.json',
                  'scripts/automatic_seams.py','scripts/seam_repair.py','scripts/pose_challenge.py','scripts/seam_preview.py','scripts/clearance_relief.py',
                  'scripts/revision_audit.py','scripts/revision_study.py','scripts/revision_print.py',
@@ -50,7 +50,7 @@ def doctor():
                  'scripts/revision_motion.py','scripts/revision_geometry.py','scripts/camera_plan.py']:
         require((ROOT/file).is_file(),f'missing 4.5 workflow asset {file}')
     source=hashlib.sha256()
-    for p in sorted([ROOT/'ctp',*(p for p in SCRIPTS.rglob('*') if p.is_file()
+    for p in sorted([ROOT/'ctp',*(ROOT/'tools').glob('*.py'),*(p for p in SCRIPTS.rglob('*') if p.is_file()
             and p.suffix in ('.py','.mjs','.cpp','.h','.mm','.metal')),*(ROOT/'templates').glob('*.json'),
             ROOT/'assets/a1-room.zip',ROOT/'uv.lock',ROOT/'package-lock.json']):
         source.update(p.relative_to(ROOT).as_posix().encode()+b'\0'+bytes.fromhex(digest(p)))

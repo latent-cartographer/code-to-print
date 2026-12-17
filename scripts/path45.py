@@ -46,6 +46,14 @@ class Socket:
     def upright(self):
         return bool(np.linalg.norm(self.axes[:,2]-[0,0,1]) < 1.e-5)
 
+    @property
+    def axial_probe(self):
+        j=self.joint
+        return (self.kind=='dowel' and not self.upright and
+                0.2<=abs(self.axes[2,2]) and self.radius>=3*self.nozzle and
+                2*self.nozzle<j.get('pin_length_mm',0)/2<self.depth and
+                0<j.get('diameter_mm',0)<2*self.bore)
+
     def describe(self):
         return dict(part=self.name, child=self.child, joint_index=self.index,
                     side=self.side, kind=self.kind, axis=self.axes[:,2].tolist(),
@@ -171,7 +179,7 @@ def paint(project_path,data,meshes,fit_report):
         require(m.any(),f'{s.name}: no bore triangles found for {s.kind}')
         masks.setdefault(s.name,np.zeros_like(m))[:] |= m
         targets.append(dict(**s.describe(),blocked_faces=int(m.sum())))
-        if not s.upright:flags.append(f'{s.name}: non-vertical {s.kind} socket')
+        if not s.upright and not s.axial_probe:flags.append(f'{s.name}: non-vertical {s.kind} socket')
     with tempfile.TemporaryDirectory(dir=path.parent,prefix='.support-') as d:
         temp=Path(d)/path.name
         with zipfile.ZipFile(path) as a,zipfile.ZipFile(temp,'w',zipfile.ZIP_DEFLATED,compresslevel=4) as b:

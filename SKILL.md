@@ -1,10 +1,10 @@
 ---
 name: code-to-print
 description: >-
-  Code-to-Print 4.4. Turn sketches, photos, character art, text concepts, four-view sheets or existing 3D meshes into verified FDM print candidates for Bambu Lab A1. Use for unpainted figures, chibi characters, animals, props, assembly planning, motion and fit, peg, ball, swivel or hinge design, 3MF and STL delivery, slicer checks and actual mesh previews. Includes local reconstruction on Apple Silicon, tail and limb fidelity checks, automatic part selection, plate layout, seam repair, prior-part compatibility, pose tests and optional 3D showcase workflows.
+  Code-to-Print 4.5. Turn sketches, photos, character art, text concepts, four-view sheets or existing 3D meshes into verified FDM print candidates for Bambu Lab A1. Use for unpainted figures, chibi characters, animals, props, assembly planning, motion and fit, peg, ball, swivel or hinge design, 3MF and STL delivery, slicer checks and actual mesh previews. Includes local reconstruction on Apple Silicon, tail and limb fidelity checks, automatic part selection, plate layout, seam repair, prior-part compatibility, pose tests, spring-fit sockets, self-supporting cavity roofs, graded pins, sliced extrusion checks, actual release reassembly and optional 3D showcase workflows.
 ---
 
-# Code-to-Print 4.4.0
+# Code-to-Print 4.5.0
 
 从用户实际提供的输入开始。只执行本次要求的交付，先核实可用素材、设备和约束。用户所说的全自动或零手调意味着不输入历史配方、姿态、缝隙、坐标、旧网格或个别角色阈值。图像识别、引擎操作、逐张检查由运行本 Skill 的视觉助手完成。几何与切片由程序执行。禁止猜测通过、伪造观察或把旧模型包装成重新生成的结果。
 
@@ -41,12 +41,20 @@ STUDIO="/Applications/BambuStudio.app/Contents/MacOS/BambuStudio"
 "$SKILL_DIR/ctp" verify kit --deep
 ```
 
+## 4.5 制造与交付
+
+执行自动工作流或重切后按[制造与交付复核](references/workflow45.md)处理。已有三维模型可直接用 `./ctp run "$MODEL" --goals auto --studio "$STUDIO" --out-dir "$KIT" --keep-work`。对照试验用同源模型，不把旧盘、角色配方或手调数字传入自动模式。完成后运行 `./ctp verify "$KIT" --deep`。
+
+- 按真实孔轴、喷嘴、孔壁和可用空间处理球窝与转轴孔收口、D 形直插孔弹片和局部凸点、可替换分档销。缺少对应结构时不强行增加关节。检查实际走线、卡口下方承托、窝内阻挡、弹片自由段和孔顶收口。分别说明不适用、需要复核和已通过的项目。
+- 以 `release.json` 中的 `delivery` 和 `delivery/summary.json` 为交付清单。回读该清单指向的最终 3MF，检查复装外观、曲面缝隙、姿态保留、插入路径和脚槽。数字检查仅用于筛查，松紧、疲劳和实物保持力需打印后测。没有切片时说明未执行，不能交付已通过的打印结论。
+- 补打用已打印的实际工程，在独立设计完成后运行 `tools/reprint.py` 并复核混装记录，防止重切头身或肩臂单侧漏改。需要验证弹片时可运行 `tools/spring_sample.py` 提取原向试片。新模型按自身尺度计算，不沿用某个角色的间隙、销径或姿态计数。
+
 ## 选型、分件与验证
 
 - 实测截面与支撑面自动区分常规人形、短肢大头、四足与其他形体。常规人形运行完整关节选择与肩颈重切。短肢和四足只在存在可靠颈部截面时试做固定和转颈，活动范围以实际运动报告为准。坐姿、复杂场景或不确定形体优先保留完整外形。未识别的肢体不强行切割。
 - 头肩优化只从原有表面重新分配材料。核对中立位、目标姿态、装入路径、外露切面、相邻运动干涉、测试基线姿态保留和额外独立样本。未经请求不加领圈、肩甲等遮挡。详见 [自动重切](references/workflow43.md)。
 - 默认 A1、0.4 mm 喷嘴、PLA、人物高 180 mm、层高 0.12 mm，配置读取实际生效文件。指定工艺走 [打印预设](references/slicer_profiles_bambu.md)。使用 `--studio` 进行真实本机切片。缺少切片器则明确待切片。检查首层、支撑、对象数、对象层高、时间与耗材，不把估算当作实物数据。
-- 同次生成的 `revision/plates` 为通过复核的重切原生盘，`native` 为其他自动选用的原生工程。两类都要核实 `release.json`。`kits` 含比较和试配件，勿把候选盘当作最终修订。修改后新建输出，不覆盖原件。需要归档时用 `ctp zip kit kit.zip`。图像流程归档含原始素材，向第三方提供前单独确认范围。
+- 4.5 同次生成的 `revision/plates` 与 `native` 是局部配合优化前的设计对照盘。已生成 `delivery` 时只从该目录挑选最终工程。`kits` 含比较和试配件，勿把候选盘当作最终修订。修改后新建输出，不覆盖原件。需要归档时用 `ctp zip kit kit.zip`。图像流程归档含原始素材，向第三方提供前单独确认范围。
 - 优先交付实际装配几何渲染图、选定的工程和实验报告。标注推定的背面和遮挡、局限、待验项及未通过动作。实际松紧、漂移、磨损、站立和支撑拆除需打印验证。先同料同向打试件，再按 [保持力复核](references/holding_v41.md) 执行 `ctp posture`。
 - 补打、混装和指定旧盘按 [旧项目复核](references/workflow42.md) 核验零件哈希、装入路径、复用关系与旧盘工艺。追加底座要核对实际脚印与角部槽底。仅外形相似不能证明兼容。
 

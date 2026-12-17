@@ -138,6 +138,9 @@ def readback(dest,plates):
 
 
 def verify_plates(root,dest,plates,models,rig,fit,layers,prefs,deep):
+    names=[n for p in plates.values() for n in p['parts']]
+    require(bool(models) and len(names)==len(models) and set(names)==set(models),
+            'missing or duplicate plate inventory')
     settings,version=work_settings(root)
     require(set(dest.glob('*.3mf'))=={dest/p['file'] for p in plates.values()},'unexpected native projects')
     for key,record in plates.items():

@@ -124,11 +124,25 @@ def spring_masks(data,fit):
     for r in fit['checks']:
         if r['kind']!='d_peg' or r['status']!='applied':continue
         cut=byname[r['child']]
+        index=r['joint_index']
+        lands=result.setdefault(r['child'],{})
+        require(type(index) is int and 0<=index<len(cut['joints']) and index not in lands,
+                'invalid or duplicate elastic joint index')
+        joint=cut['joints'][index]
+        moving=joint.get('peg_on','parent')=='parent'
+        require(joint['type']=='d_peg' and cut['parent']==r['parent'] and
+                r['socket']==cut['child' if moving else 'parent'],'invalid elastic joint owner')
         low,high=np.array(r['cam_bounds_mm'],float)
         require(np.all(high>low) and np.isfinite([low,high]).all(),'invalid elastic contact box')
         f=np.linalg.inv(data['parts'][r['socket']]['model_to_stl'])@np.array(r['local_to_stl'])
+        expected=np.eye(4)
+        expected[:3,:3]=frame(cut)
+        if not moving:expected[:3,1:3]*=-1
+        expected[:3,3]=joint['center_mm']
+        require(np.allclose(f,expected,rtol=0,atol=1e-6),'misregistered elastic contact box')
         s=Solid.cube(high-low).translate(low).transform(f[:3])
-        result[r['child']]=(cut['parent'],s,r['socket']==r['child'])
+        require(all(volume(s^old)<=EPS for old,_ in lands.values()),'overlapping elastic contact boxes')
+        lands[index]=(s,moving)
     return result
 
 
@@ -141,10 +155,16 @@ def rest_checks(solids,data,masks,compliant=()):
         cut=cuts.get(frozenset((a,b)))
         hit=solids[a]^solids[b]
         raw=left=volume(hit); kind='clear'
+        diff=hit
+        preload=[]
         if cut and cut['child'] in masks:
             kind='elastic_land'
-            left=volume(hit-masks[cut['child']][1])
-            require(raw>EPS,f"{cut['child']}: no elastic preload")
+            for index,(mask,_) in sorted(masks[cut['child']].items()):
+                contact=volume(hit^mask)
+                require(contact>EPS,f"{cut['child']} joint {index}: no elastic preload")
+                preload.append(dict(joint_index=index,overlap_mm3=round(contact,7)))
+                diff=diff-mask
+            left=volume(diff)
         elif cut and cut['joints'][0]['type']=='ball':
             left=deviation(hit,cut['joints'][0])
             if raw>EPS:kind='ball_contact_band'
@@ -163,13 +183,13 @@ def rest_checks(solids,data,masks,compliant=()):
                     kind='compliant_pin'
                     left=0.
         if left>EPS and cut and cut['joints'][0]['type'] not in ('ball','swivel','hinge'):
-            diff=hit-masks[cut['child']][1] if cut['child'] in masks else hit
             pts=np.asarray(diff.to_mesh64().vert_properties)[:,:3]
             if len(pts) and np.max(abs(np.einsum('ij,j->i',pts-cut['origin_mm'],cut['normal'])))<1e-5:
                 left=0.
                 if kind=='clear':kind='float32_plane'
         require(left<=EPS,f'unexpected collision {a}/{b}: {left:g} mm3')
         rows.append(dict(pair=[a,b],mode=kind,overlap_mm3=round(raw,7),unintended_mm3=round(left,7)))
+        if len(preload)>1:rows[-1]['elastic_lands']=preload
     return rows
 
 

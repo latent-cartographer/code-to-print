@@ -101,6 +101,7 @@ def _local(p,lab,label,s,origin):
     i=np.searchsorted(p[:,4],origin[2]+h+rad)
     paths=p[:i]; labels=lab[:i]
     ok=(paths[:,7]==1)|((labels==label)&(paths[:,7]==0))
+    if s.axial_probe:ok |= paths[:,7]==2
     if not s.upright:ok &= paths[:,4]>=origin[2]-rad
     x,y=origin[:2]
     ok &= (np.maximum(paths[:,0],paths[:,2])>=x-rad)&(np.minimum(paths[:,0],paths[:,2])<=x+rad)
@@ -120,6 +121,70 @@ def _samples(a,step):
     j=np.repeat(np.arange(len(a)),count)
     fraction=(np.arange(len(j))-(np.cumsum(count)-count)[j]+.5)/count[j]
     return a[j,:2]+d[j]*fraction[:,None],a[j,6]/2,j
+
+
+def _oblique_dowel(a,s,origin,flags):
+    """Measure a round blind bore in its own frame, independent of bed angle.
+
+    Project the printed bead's radius and half-layer onto each inward normal.
+    Subdivide long extrusion moves before measuring so a crossing cannot hide
+    behind endpoints that are both outside the cavity.
+    """
+    w=s.nozzle
+    reach=float(s.joint['pin_length_mm'])/2
+    limit=float(s.fit.get('diameters_mm',{}).get('A',s.joint['diameter_mm']))/2
+    v=s.axes[:,2]
+    horizontal=np.linalg.norm(v[:2])
+    # Reduce large neighbourhoods before sub-stepping sloping beads.
+    near=(_distance(a)<s.radius+s.depth*horizontal+2*w)
+    a=a[near]
+    xy,b,j=_samples(a,w/32)
+    layer=a[j,5]/2
+    q=np.column_stack((xy,a[j,4]-origin[2]-layer))
+    pos=np.einsum('ij,jk->ik',q,s.axes)
+    r=np.linalg.norm(pos[:,:2],axis=1)
+    keep=(r<s.radius+2*w)&(pos[:,2]>-2*w)&(pos[:,2]<s.depth+2*w)
+    pos,r,b,layer,kind=pos[keep],r[keep],b[keep],layer[keep],a[j[keep],7]
+    unit=pos[:,:2]/np.maximum(r[:,None],1.e-10)
+    normal=np.einsum('ij,kj->ik',unit,s.axes[:,:2])
+    nz=normal[:,2]
+    plane=np.linalg.norm(normal[:,:2],axis=1)
+    radius=r-b*plane-layer*abs(nz)
+    # z is the axial coordinate of the innermost bead surface.
+    z=pos[:,2]+v[2]*(-np.sign(nz)*layer+b*nz/np.maximum(plane,1.e-10))
+    ext=horizontal*b+abs(v[2])*layer
+    start=pos[:,2]-ext
+    end=pos[:,2]+ext
+    non_model=(kind!=0)&(end>.001)&(start<s.depth)&(r-np.hypot(b,layer)<s.radius)
+    if non_model.any():flags.append('support_or_brim_in_oblique_bore')
+    corridor=(kind==0)&(z>=0)&(z<=reach)
+    core=(kind==0)&(r<.7*s.bore)&(end>=0)
+    floor=float(start[core].min()) if core.any() else None
+    if floor is None or floor<reach or abs(floor-s.depth)>w/2:
+        flags.append('missing_or_obstructed_oblique_floor')
+    sectors=24
+    bands=max(3,int(np.ceil(reach/(1.5*w))))
+    polar=np.full((bands,sectors),np.inf)
+    angle=np.arctan2(pos[corridor,1],pos[corridor,0])/(2*np.pi)
+    az=np.floor(angle*sectors+.5).astype(int)%sectors
+    at=np.minimum((z[corridor]/reach*bands).astype(int),bands-1)
+    np.minimum.at(polar,(at,az),radius[corridor])
+    missing=int(np.isinf(polar).sum())
+    if missing or polar.max()>s.bore+w/2:
+        flags.append('missing_oblique_wall')
+    # Require positive clearance for the initial round pin. Tighter trial
+    # grades are alternatives and are never certified as force-free fits.
+    if polar.min()<max(limit,s.bore-w/2):
+        flags.append('obstructed_oblique_bore')
+    def finite(x):
+        return _r(x) if np.isfinite(x) else None
+    return dict(section_check='axial_dowel',sampling_step_mm=_r(w/32),tested_depth_mm=_r(reach),
+        nominal_pin_radius_mm=_r(limit),min_open_radius_mm=finite(polar.min()),
+        min_clearance_mm=finite(polar.min()-limit),axial_floor_mm=finite(floor) if floor is not None else None,
+        axial_bands=bands,sectors=sectors,missing_cells=missing,
+        band_min_radii_mm=list(map(finite,polar.min(axis=1))),
+        sector_min_radii_mm=list(map(finite,polar.min(axis=0))),
+        nearby_support_samples=int(non_model.sum()))
 
 
 def _inclined(a,s,origin):
@@ -266,10 +331,65 @@ def _spring(model,s,mouth,layer,flags):
                 cam_x_mm=_r(minimum),cam_layer_z_mm=h,opposed_land_radii_mm=pad)
 
 
+def _isolated_tab(p, site, origin, paths, dz, first, flags):
+    """Reject a severed tongue, an early weld or auxiliary extrusion in its relief.
+
+    The toolpath envelope remains an estimate. Model islands are measured separately
+    from brim/skirt, which are never counted as the tongue or as permanent supports.
+    """
+    q=site.fit
+    w=site.nozzle
+    end=q['tab_length_mm']
+    cut=np.searchsorted(p[:,4],origin[2]+end+dz*1.5)
+    aux=p[:cut]
+    aux=aux[(aux[:,7]==2)&(aux[:,4]>origin[2]+.001)].astype(float)
+    if len(aux):
+        aux[:,:4]-=np.tile(origin[:2],2)
+        if (_distance(aux)<site.radius).any():flags.append('brim_in_tab_relief')
+    pitch=w/20
+    n=int(np.ceil((site.radius+w)/pitch))
+    grid=pitch*np.arange(-n,n+1)
+    # Mid-gap boundaries lie between the intended island and permanent socket wall.
+    box=((grid[None,:]>q['cam_x_mm']-w*.7)&
+         (grid[None,:]<(q['tab_back_mm']+q['slot_back_mm'])/2)&
+         (np.abs(grid[:,None])<(q['tab_half_mm']+q['slot_half_mm'])/2))
+    previous=None
+    h=first
+    while h-(first if previous is None else dz)/2 < origin[2]+end-1.e-6:
+        row=paths[(abs(paths[:,4]-h)<.0001)&(paths[:,7]==0)]
+        mask=_mask(row,grid)
+        labels,_=ndi.label(mask)
+        keys=np.unique(labels[mask&box])
+        if len(keys)!=1:
+            flags.append('missing_or_split_tab_island')
+            return
+        island=labels==keys[0]
+        if (island&~box).any():
+            flags.append('fused_tab_island')
+            return
+        if previous is not None and (previous&island).sum()<.50*min(previous.sum(),island.sum()):
+            flags.append('disconnected_tab_layers')
+            return
+        previous=island
+        h+=dz
+    if previous is None:
+        flags.append('no_free_tab_layers')
+        return
+    # A rear extrusion on its own cannot prove the root is bonded to both members.
+    row=paths[(abs(paths[:,4]-h)<.0001)&(paths[:,7]==0)]
+    labels,_=ndi.label(_mask(row,grid))
+    landed=set(labels[previous])-{0}
+    if not (landed&set(labels[~box])):
+        flags.append('disconnected_tab_root')
+
+
 def _socket(a,s,origin,layer,first_layer):
     flags=[]
     info=dict(**s.describe(),mouth_plate_mm=origin.tolist(),flags=flags)
     if not s.upright:
+        if s.axial_probe:
+            info.update(_oblique_dowel(a,s,origin,flags))
+            return info
         flags.append('non_vertical_socket')
         info.update(_inclined(a,s,origin))
         return info
@@ -381,6 +501,8 @@ def scan(path,work,data,meshes,fit_report):
             origin=site.mouth+rows[n]['translation']
             a=_local(p,lab,labels[n],site,origin)
             obs=_socket(a,site,origin,layers[n]['step_mm'],first)
+            if site.upright and site.kind=='d_peg' and site.fit:
+                _isolated_tab(p,site,origin,a,layers[n]['step_mm'],first,obs['flags'])
             obs['flags']=sorted(set(obs['flags']))
             flags.extend(f'{n}[{site.index}]: {k}' for k in obs['flags'])
             if 'bridge_review_above_mm' in obs:

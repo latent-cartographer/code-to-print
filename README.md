@@ -1,8 +1,14 @@
-# Code-to-Print V4.4.0
+# Code-to-Print V4.5.0
 
 [4.3 自动重切](references/workflow43.md) · [旧项目复核](references/workflow42.md) · [基础操作](references/workflow41.md) · [使用说明](SKILL.md) · [关节实测](references/holding_v41.md)
 
-从本地模型生成可核验的打印候选、关节方案、切片证据与可选展示视频。本版从 4.3.1 独立升级，保留旧目录和历史项目。
+从本地模型生成可核验的打印候选、关节方案、切片证据与可选展示视频。本版从 4.4.0 独立升级，保留旧目录和历史项目。
+
+## 4.5 新增制造检查
+
+[自动接头优化、最终工程复装与补打指南](references/workflow45.md)　·　[Skill 入口](SKILL.md)
+
+对 A1 可动件按局部结构调整孔顶、弹片及销组。检查最终切片中四瓣和弹片能否分开，按装配坐标回读 3MF，再测姿态和脚槽。优先在 delivery 中找最终工程。旧版本的中间盘仍保留作比较。仅在实际提供本地切片器且切片通过后给出路径结论。几何、切片、实物分别验收。
 
 ## 从原图到可核验成品
 
@@ -90,7 +96,7 @@ code-to-print/
 ## 安装与环境初始化 / Installation
 
 ```bash
-# 在 V4.4 源码根目录执行
+# 在 V4.5 源码根目录执行
 uv sync --frozen --python 3.11
 npm ci --omit=dev
 ./ctp doctor
