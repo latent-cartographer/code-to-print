@@ -51,7 +51,7 @@ class Swivel:
         self.wall = positive(options.get("min_wall_mm", 1.2), "min_wall_mm")
         self.gap = positive(options.get("radial_clearance_mm", .18), "radial_clearance_mm")
         self.capture = positive(options.get("retention_mm", .12), "retention_mm")
-        require(4 <= self.diameter <= 8 and .8 <= self.wall <= 3, "swivel: diameter or wall outside design limits")
+        require((4 <= self.diameter <= 8 or self.diameter in (10,12,14)) and .8 <= self.wall <= 3, "swivel: diameter or wall outside design limits")
         require(.10 <= self.gap <= .35 and .05 <= self.capture <= .18, "swivel: clearance or retention out of range")
         self.bore = self.diameter/2-self.capture
         self.groove = self.diameter/2+self.gap

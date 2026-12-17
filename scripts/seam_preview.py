@@ -74,7 +74,7 @@ def chart(d,originals,scene,old,before,after):
         face=ImageFont.truetype(font,size) if font else ImageFont.load_default(size=size)
         draw.text((x,y),zh if font else en,font=face,fill=color,anchor=anchor)
     label(44,39,'装配近看   /   原位与目标动作','Assembly   /   Rest and target',46)
-    label(width-45,48,'CODE TO PRINT    /    4.3','CODE TO PRINT    /    4.3',26,'#536875','rt')
+    label(width-45,48,'CODE TO PRINT    /    4.4','CODE TO PRINT    /    4.4',26,'#536875','rt')
     label(45,109,'同一行使用同一方向、比例和光照。所有零件按导出的装配位置显示。',
           'Common camera, scale and lighting per row. Actual assembled meshes.',26,'#526673')
     for i,(cn,en) in enumerate([('原切口 · 原位','Reference / Rest'),('新切口 · 原位','Revised / Rest'),

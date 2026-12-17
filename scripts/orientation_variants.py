@@ -40,7 +40,8 @@ def _probe(mesh, rotation, usable):
         z -= z.min()
         if i:
             close = mesh.vertices[z <= .16]
-            margin = support_margin(close @ change[:2, :3].T, change[:2, :3] @ mesh.center_mass)
+            margin = support_margin(np.einsum("ij,kj->ik",close,change[:2,:3]),
+                                np.einsum("ij,j->i",change[:2,:3],mesh.center_mass))
             if margin is None or margin <= 0:
                 continue
             size = np.ptp(np.einsum("ij,kj->ik", mesh.vertices, change[:3, :3]), axis=0)
@@ -128,7 +129,7 @@ def alternative(kit: Path):
             # samples. Remove legacy readings because they have no fingerprint.
             if child in plan.get("holding_nmm", {}):
                 discarded[child] = plan["holding_nmm"].pop(child)
-    diagnostics = dict(version="4.3", source_sha256=source, flagged=flagged, changed=changed,
+    diagnostics = dict(version="4.4", source_sha256=source, flagged=flagged, changed=changed,
                        unresolved=sorted(set(flagged)-set(changed)), invalidated_joints=invalidated,
                        removed_legacy_nmm=discarded, parts=parts, requires_replay=True,
                        criteria=dict(min_margin_at_006_mm=1, min_area_at_010_mm2=5,

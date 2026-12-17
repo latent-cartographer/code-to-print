@@ -1,10 +1,33 @@
-# Code-to-Print V4.3
+# Code-to-Print V4.4.0
 
 [4.3 自动重切](references/workflow43.md) · [旧项目复核](references/workflow42.md) · [基础操作](references/workflow41.md) · [使用说明](SKILL.md) · [关节实测](references/holding_v41.md)
 
-从本地模型生成可核验的打印候选、关节方案、切片证据与可选展示视频。本版独立于 V4.0、V4.1、V4.2，保留旧版与旧项目。
+从本地模型生成可核验的打印候选、关节方案、切片证据与可选展示视频。本版从 4.3.1 独立升级，保留旧目录和历史项目。
 
-## V4.3 默认可动流程
+## 从原图到可核验成品
+
+[原图工作流](references/workflow44.md) · [本地三维重建](references/local.md) · [选择引擎](references/engine_routing.md) · [检查清单](references/qa_checklists.md)
+
+在源码根目录安装依赖，输入和输出目录选在项目区。先核实实际调用的版本。
+
+```sh
+uv sync --python 3.11 --frozen
+./ctp doctor
+./ctp run /path/to/original.png --goals auto --out-dir /path/to/intake
+```
+
+逐阶段使用本轮原图、视觉观察、灰模、四视图和重建网格。CLI 生成检查项并校验输入哈希，视觉助手执行观察和选择允许的引擎。详见原图工作流。若输入是现成模型，可直接跳到制造阶段。
+
+```sh
+./ctp run /path/to/model.glb --goals auto --out-dir /path/to/new_kit
+./ctp verify /path/to/new_kit --deep
+```
+
+- 自动模式拒绝手动参数和旧盘。形体、截面、支点和支撑面决定分件范围。原图路线还要通过多角度检查和最终复装复核。
+- 组合任务记录每项结果，保留可用的部分。加上 `--studio` 和实际 Bambu Studio 可执行文件路径才会进行切片。打印候选需要实物试配。
+- 本地 MLX 重建另装 `--extra local` 并准备匹配的公开权重。源码包不包含用户照片、引擎账号、模型权重或预设的角色坐标。
+
+## 保留的 V4.3 可动流程
 
 ```sh
 ./ctp run model.glb --goals motion --out-dir new_kit
@@ -25,16 +48,12 @@
 
 ## 核心特性 / Highlights
 
-- **全模态智能路由（Input Router）**：自动识别纸面手绘草图、2D 彩图/概念图、四视图设定稿、现成 `.glb/.stl/.obj` 或纯文字描述，精准切入对应阶段，不浪费算力与时间。
+- 原图与四视图档案记录特征、遮挡推定、分支、落点与复核证据。可从文本概念、现有网格等阶段接入并记录实际起点。
 - **[自适应关节选型 V4.1](./references/adaptive.md)** 对同一部位构建球关节、防脱转轴、螺钉铰链和固定接头，检查实际装配、转动和打印条件，按偏好给出排名。附离线对照页、逐项淘汰原因和对应试配盘。
 - **[可动关节 V3.0](./references/articulation.md)** 把合适的颈部改成四瓣球窝，双膝改成 M2 铰链，腰部可选球关节。可生成试配块、测算各轴活动范围、检查组合姿势并记录实测保持力矩。
 - **[自动分件与固定装配 V2.0](./references/assembly.md)** 从站姿人形整模寻找腰、颈、腕和可选膝部切面，选择接头和打印朝向。支持预览、修改、导出 STL 与分盘 3MF，并保留 V1 手动方案。
-- **物理打印踩坑沉淀的 3 道硬门禁（QA Gates）**：
-  - **Gate-1（`anatomy-qa` 解剖显微镜）**：在进入 3D 重建前自动生成 `2.5×` 头雕 / 左手 / 右手 / 双脚特写质检表，协助识别 AI 常见“五根等长手指 / 缺对生大拇指 / 左右侧视朝向反”问题；
-  - **Gate-2（DFM 体检 + 定制脚槽底座）**：自动 Y-up → Z-up 翻正、双脚落差检测、水密流形修复、`manifold3d` 精确 `+0.25 mm` 公差布尔脚槽底座、6 视图 + 悬垂热力图质检表；
-  - **Gate-3（视频关键帧视觉 QA）**：全量渲染前自动输出 `16:9` + `9:16` 关键帧预览图，确认构图、裁切、安全区与光影后再跑电影母版。
-- **异机切片精准交付（Bambu Lab A1 实战预设）**：附带可直接导入 Bambu Studio / OrcaSlicer 的 `0.4 mm` 与 `0.2 mm` 精细手办树状支撑工艺预设（`tree_slim` + `30°` + `Top Z 0.16mm` + 悬垂降速 `20/10 mm/s` + 最小层时间 `≥8s`）。
-- **纯模型双画幅展示视频（Pure Model Showcase）**：不堆砌流程 PPT，专注雕塑本体——平滑法线屏幕空间曲率刻线增强 + 硬边倒角底座 + 自适应包围盒运镜，一次输出 `1920×1080 (16:9)` 与 `1080×1920 (9:16)` 1080p30 `-14 LUFS` 成片。
+- 二维局部图按主体类型和轮廓变化。三维阶段重查尾根、肢端、面部、接地和原始造型。STL 复装后按十个共用投影和十二格图复核。
+- Bambu Studio 适配器检查实际切片、首层、对象、平台边界、消耗量与分件层高。视频与渲染为可选步骤。
 
 ---
 
@@ -42,7 +61,7 @@
 
 ```text
 code-to-print/
-├── SKILL.md                                    # 主工作流编排（Antigravity 自动发现入口）
+├── SKILL.md                                    # 主工作流编排（Antigravity 入口）
 ├── pyproject.toml                              # Python 3.11 几何与图像处理依赖（uv 管理）
 ├── package.json                                # Three.js 本地渲染依赖（零外部硬编码）
 ├── references/
@@ -50,16 +69,16 @@ code-to-print/
 │   ├── articulation.md                         # V3 活动关节、运动检查与试印
 │   ├── assembly.md                             # V1 手工及 V2 自动固定装配
 │   ├── prompts_library.md                      # 雕塑灰模 / 四视图 / 局部修手 工业提示词库
-│   ├── engine_routing.md                       # 外部 Chrome MCP (ChatGPT + 混元3D V3.6) 路由手册
+│   ├── engine_routing.md                       # 授权范围和引擎选择
 │   ├── slicer_profiles_bambu.md                # Bambu Lab A1 细手指防瑕疵切片与支撑涂画实战指南
-│   ├── qa_checklists.md                        # Gate-1 / Gate-2 / Gate-3 硬质检清单
+│   ├── qa_checklists.md                        # 原图至试印的复核清单
 │   └── showcase_video_spec.md                  # 16:9 + 9:16 纯模型展示片分镜与母带标准
 ├── templates/
 │   ├── print_spec.schema.json                  # 项目规格 Schema
 │   ├── bambu_a1_figurine_04mm_process.json     # Bambu Studio 可导入预设（0.4mm 喷嘴）
 │   └── bambu_a1_figurine_02mm_process.json     # Bambu Studio 可导入预设（0.2mm 喷嘴）
 └── scripts/
-    ├── prep_and_split.py                       # 手绘去噪 clean / 连通域四视图 split / 2.5× 解剖质检 anatomy-qa
+    ├── prep_and_split.py                       # 手绘去噪 clean / 连通域四视图 split / 解剖质检 anatomy-qa
     ├── split_for_print.py                      # 分件、关节和分盘 3MF
     ├── master_for_print.py                     # 翻正/修模/布尔底座/DFM报告/质检表/视频GLB导出
     ├── synth_showcase_audio.mjs                # 48kHz 立体声极简展馆氛围配乐 + 帧同步时间轴
@@ -71,17 +90,17 @@ code-to-print/
 ## 安装与环境初始化 / Installation
 
 ```bash
-# 在 V4.3 源码根目录执行
+# 在 V4.4 源码根目录执行
 uv sync --frozen --python 3.11
 npm ci --omit=dev
 ./ctp doctor
 ```
 
 ### 环境要求 / Prerequisites
-- macOS（推荐 Apple Silicon，利用 Chrome Metal GPU 实现 ~50+ fps 500k 高模离线渲染）
+- macOS（本地重建需要 Apple Silicon）
 - `uv` + Python 3.11+
-- `node` 20+
-- `ffmpeg` / `ffprobe`
+- 可选视频需要 `node` 20+
+- 可选视频需要 `ffmpeg` / `ffprobe`
 - Google Chrome（用于无头 Metal WebGL2 渲染及可选外部 Chrome DevTools MCP 联动）
 
 ---
@@ -92,23 +111,23 @@ npm ci --omit=dev
 SKILL="$(pwd -P)"
 
 # 1. 手绘草图去纸噪归一化
-uv run --project "$SKILL" python "$SKILL/scripts/prep_and_split.py" clean \
+"$SKILL/.venv/bin/python" "$SKILL/scripts/prep_and_split.py" clean \
   inputs/sketch_raw.jpg -o inputs/sketch_clean_1024.png
 
 # 2. 四视图连通域切分 + 统一基线
-uv run --project "$SKILL" python "$SKILL/scripts/prep_and_split.py" split \
+"$SKILL/.venv/bin/python" "$SKILL/scripts/prep_and_split.py" split \
   turnaround/sheet.png -o turnaround/split/
 
-# 3. Gate-1：2.5× 局部解剖显微镜（查大拇指/手指/面部/双脚）
-uv run --project "$SKILL" python "$SKILL/scripts/prep_and_split.py" anatomy-qa \
+# 3. Gate-1：局部解剖显微镜（查大拇指/肢端、面部和支点）
+"$SKILL/.venv/bin/python" "$SKILL/scripts/prep_and_split.py" anatomy-qa \
   turnaround/00_clay_hero.png -o turnaround/anatomy_qa_grid.png
 
 # 4. Gate-2：3D 几何精修 + 定制脚槽底座 + DFM 体检 + 自动打包切片预设 + 视频用 GLB
-uv run --project "$SKILL" python "$SKILL/scripts/master_for_print.py" \
+"$SKILL/.venv/bin/python" "$SKILL/scripts/master_for_print.py" \
   raw_3d/model_raw.glb --out-dir outputs/ --height 180 --name "Belial"
 
 # 4.5. 按需自动分件，替换成实际定尺文件名。先看方案可加 --preview
-uv run --project "$SKILL" python "$SKILL/scripts/split_for_print.py" \
+"$SKILL/.venv/bin/python" "$SKILL/scripts/split_for_print.py" \
   outputs/figure.stl --auto --out-dir outputs/assembly
 
 # 5. Gate-3：生成配乐 + 双画幅纯模型展示片预览与成片
@@ -136,8 +155,8 @@ node "$SKILL/scripts/render_model_showcase.mjs" \
 输入定尺后的单实体 STL，毫米制、Z 轴朝上。在项目根目录运行以下命令。使用新输出路径。
 
 ```bash
-uv run python scripts/split_for_print.py figure.stl --adaptive --preview --out-dir review
-uv run python scripts/split_for_print.py figure.stl --adaptive --step-deg 1 --out-dir kit
+./.venv/bin/python scripts/split_for_print.py figure.stl --adaptive --preview --out-dir review
+./.venv/bin/python scripts/split_for_print.py figure.stl --adaptive --step-deg 1 --out-dir kit
 ```
 
 先打开 `review/selection.html` 试调权重。若下载了偏好，在第二条命令加入 `--preferences preferences-v4.json` 重新选型。正式件前先看 `kit/motion.md` 和 `kit/fit/fit.md`，按需打印试配盘。全固定方案无活动试件。材料、喷嘴、五金限制、目标角度和实测力矩见[选型说明](./references/adaptive.md)。
@@ -147,10 +166,10 @@ uv run python scripts/split_for_print.py figure.stl --adaptive --step-deg 1 --ou
 在仓库根目录运行以下命令。整模使用定尺后的单实体 STL，毫米制、Z 轴朝上。分件前先看 `motion_preview.png` 和 `motion.md`，确认各处的转轴、跳过或保留固定的部位及贴床风险。输出目录须为新路径。
 
 ```bash
-uv run python scripts/split_for_print.py --joint-test ball --out-dir fit-neck
-uv run python scripts/split_for_print.py --joint-test hinge --out-dir fit-knee
-uv run python scripts/split_for_print.py outputs/figure.stl --articulate --step-deg 1 --preview --out-dir review
-uv run python scripts/split_for_print.py outputs/figure.stl --plan review/plan.json --out-dir articulated
+./.venv/bin/python scripts/split_for_print.py --joint-test ball --out-dir fit-neck
+./.venv/bin/python scripts/split_for_print.py --joint-test hinge --out-dir fit-knee
+./.venv/bin/python scripts/split_for_print.py outputs/figure.stl --articulate --step-deg 1 --preview --out-dir review
+./.venv/bin/python scripts/split_for_print.py outputs/figure.stl --plan review/plan.json --out-dir articulated
 ```
 
 腰部默认固定，需要活动腰时在预览命令加 `--waist-ball`，试配用 `--joint-test waist`。可直接在 Stage 4 使用 `--assembly-articulate`。分盘 3MF 不含螺钉等外购件或支撑。`pose.glb` 用于查看静态姿势。活动范围为离散几何检查结果，能否保持姿势需用同材质试印件验证。尺寸、公差、五金和自定义姿势见[活动关节指南](./references/articulation.md)。
@@ -160,12 +179,14 @@ uv run python scripts/split_for_print.py outputs/figure.stl --plan review/plan.j
 在仓库根目录用内置试配块验证四种接头。保持 100% 比例，先检查切片中的孔口，再决定是否调整间隙。
 
 ```bash
-uv run python scripts/split_for_print.py --coupon --out-dir demo-fit
-uv run python -m unittest discover -s tests -v
+./.venv/bin/python scripts/split_for_print.py --coupon --out-dir demo-fit
+./.venv/bin/python -m unittest discover -s tests -v
 ```
 
 处理自己的模型时，按[装配指南](./references/assembly.md)确定切面和接头，在 Stage 4 命令中加入 `--assembly-plan plan.json`。也可直接向 `scripts/split_for_print.py` 提供定尺后的单实体 STL。V1 需要提供切点与方向，保留原有整模和底座输出。
 
 ## License
+
+[Tencent Hunyuan 3D 2.0 license](references/third_party/Hunyuan3D-2-LICENSE.txt) · [Notice](references/third_party/Notice.txt)
 
 Personal & non-commercial research/maker workflow. Please respect third-party IP when creating fan-art figures.

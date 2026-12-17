@@ -96,7 +96,7 @@ def guides(root):
     delta=cur['reuse']
     g=cur['grid']
     labels=[x['label'] for group in ('ball_joints','swivels') for x in cfg.get(group,{}).values() if x.get('label')]
-    lines=['# Code-to-Print 4.3 ｜ 分件、切片与试装','',
+    lines=['# Code-to-Print 4.4 ｜ 分件、切片与试装','',
            f'来源为 {cfg["design"]} 方案。{"接头组合为"+" / ".join(labels)+"。" if labels else ""}'
            '从未切母模重新分件，未加领圈或外罩。实物持姿、装配手感和耐久性均待测。','']
     lines+=automatic_notes(d,cfg,cur,search)+['']
@@ -242,7 +242,7 @@ def section(root,link):
     if (d/'film/qa.json').is_file():
         out+=['<h2>打印与成品预演</h2><p>喷嘴特写对应实际切片路径。成品采用同一装配。影片为数字模拟。</p><div class=tiles>']
         for k in ('full','reprint','showcase'):
-            f='revision/film/A1-v4.3-'+k
+            f='revision/film/A1-v4.4-'+k
             if (root/(f+'.mp4')).is_file():
                 out+=['<article><h3>'+link(f+'.mp4',JOB.get(k,'成品展示')+' ↗')+'</h3><a href="'+f+
                       '.jpg"><img loading=lazy src="'+f+'.jpg" alt="成片抽帧"></a></article>']

@@ -33,6 +33,8 @@ class Candidate:
     recess: float
     lip: float
     perimeter: float
+    family: str='upright'
+    peak_width: float=0.
 
     def summary(self):
         return dict(region=self.region, center_mm=self.section.center.round(5).tolist(),
@@ -115,6 +117,11 @@ def scan(source, regions=DEFAULT):
     step = height/200
     basis = np.eye(3)
     rows = sections(source, basis, lo[2] + step*np.arange(201), .00035*height**2)
+    from morphology import survey,neck_planes
+    profile=survey(source,rows=rows)
+    if profile['family'] in ('short-limbed','quadruped'):
+        neck=neck_planes(source,rows,profile,height) if 'neck' in regions else []
+        return {'neck':neck} if neck else {}
     mids = [trunk(rows, i) for i in range(97, 121) if rows[i]]
     require(mids, "no torso cross sections, use a manual --plan")
     core = np.median([s.uv for s in mids], axis=0)
@@ -133,6 +140,12 @@ def scan(source, regions=DEFAULT):
         if region not in regions:
             continue
         low, high, mid = BANDS[region]
+        if region=="neck" and profile["neck_candidates"]:
+            reference=profile["neck_candidates"][0]["fraction"]
+            low,high=min(low,reference-.045),max(high,reference+.035)
+            low,high=max(.05,low),min(.95,high)
+            if not BANDS[region][0]<=reference<=BANDS[region][1]:
+                mid=reference
         for i in range(round(low*200), round(high*200)+1):
             for sec in rows[i]:
                 x, y = (sec.uv-core)/height
@@ -157,7 +170,9 @@ def scan(source, regions=DEFAULT):
         for angle in (15, -15, 30, -30, 45, -45):
             a = np.radians(angle)
             frame = np.array([[1, 0, 0], [0, np.cos(a), np.sin(a)], [0, -np.sin(a), np.cos(a)]])
-            pivot = np.r_[core, lo[2] + .795*height]
+            fraction=profile['neck_candidates'][0]['fraction'] if profile['neck_candidates'] else .795
+            if .70<=fraction<=.87:fraction=.795
+            pivot = np.r_[core, lo[2] + fraction*height]
             levels = pivot @ frame[2] + np.arange(-30, 31)*step
             planes = sections(source, frame, levels, .001*height**2)
             for i in range(10, len(planes)-10):

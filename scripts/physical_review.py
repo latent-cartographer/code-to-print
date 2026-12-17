@@ -1,4 +1,4 @@
-"""Read back print-oriented STLs for V4.3 fit witnesses and a two-foot stance screen."""
+"""Read back print-oriented STLs for V4.4 fit witnesses and tracked sole stance screening."""
 from __future__ import annotations
 
 import json
@@ -6,17 +6,16 @@ from pathlib import Path
 
 import numpy as np
 import trimesh as tm
-from scipy.sparse import coo_matrix
-from scipy.sparse.csgraph import connected_components
+from ground import trace
 from scipy.spatial import ConvexHull, QhullError
 
 from assembly_geometry import require
 from local_fit import as_solid, export_local
 
-STANCES = {"biped": "双脚站立", "stand": "支架展示", "handheld": "手持摆姿"}
+STANCES = {"biped": "双脚站立", "quadruped": "四足站立", "stand": "支架展示", "handheld": "手持摆姿"}
 BANDS = (.05, .10, .20, .40, .80)
 STATUS = {"unknown": "足部识别或支撑面不足", "outside": "重心投影在外",
-          "insufficient_contact": "未同时双脚接触", "sensitive": "接触带敏感",
+          "insufficient_contact": "预期支点未同时接地", "sensitive": "接触带敏感",
           "within": "重心投影在内", "not_applicable": "不要求独立站立"}
 
 
@@ -28,7 +27,7 @@ def support_margin(points, projected):
         hull = ConvexHull(points)
     except QhullError:
         return None
-    inside = np.max(hull.equations[:, :2] @ projected + hull.equations[:, 2]) <= 1e-8
+    inside = np.max(np.einsum('ij,j->i',hull.equations[:, :2],projected) + hull.equations[:, 2]) <= 1e-8
     start = points[hull.vertices]
     direction = np.roll(start, -1, axis=0)-start
     t = ((projected-start)*direction).sum(axis=1) / (direction*direction).sum(axis=1)
@@ -65,36 +64,12 @@ def print_screen(meshes):
                 flat_lt_1=tiny, largest_z_mm=round(float(max(m.extents[2] for m in meshes.values())), 3))
 
 
-def _feet(meshes, world):
-    """Identify low connected vertex patches at rest, then track them through poses.
-
-    Reuse explicit shin IDs if available. Otherwise allow a common lower-body
-    STL with uncut knees. Refuse to infer two feet from one flat or many islands.
-    """
-    shin = ("shin_neg_x", "shin_pos_x")
-    low = min(v[:, 2].min() for v in world.values())
-    top = max(v[:, 2].max() for v in world.values())
-    height = (top-low)*.08
-    if all(k in world for k in shin):
-        return [(k, v[v[:, 2] <= v[:, 2].min()+height]) for k in shin for v in [world[k]]], "shin_ids"
-    patches = []
-    for name, vertices in world.items():
-        ids = np.flatnonzero(vertices[:, 2] <= low+height)
-        if len(ids) < 3:
-            continue
-        remap = np.full(len(vertices), -1)
-        remap[ids] = np.arange(len(ids))
-        edges = remap[meshes[name].edges]
-        edges = edges[np.all(edges >= 0, axis=1)]
-        graph = coo_matrix((np.ones(len(edges)), edges.T), shape=(len(ids), len(ids)))
-        count, labels = connected_components(graph, directed=False)
-        for i in range(count):
-            group = vertices[ids[labels == i]]
-            if len(group) >= 3:
-                patches.append((name, group))
-    if len(patches) != 2:
-        return [], "ambiguous"
-    return sorted(patches, key=lambda x: x[1][:, 0].mean()), "lower_8pct_components"
+def _feet(meshes,world,expected=2):
+    shin=("shin_neg_x","shin_pos_x")
+    if expected==2 and all(k in world for k in shin):
+        points=[(k,v[v[:,2]<=v[:,2].min()+.8+1e-6]) for k in shin for v in [world[k]]]
+        return points,dict(count=2,method="shin_ids")
+    return trace(meshes,world,expected)
 
 
 def standing_screen(meshes, parts, pose, stance="biped"):
@@ -104,21 +79,23 @@ def standing_screen(meshes, parts, pose, stance="biped"):
     world = {n: tm.transform_points(m.vertices, undo[n]) for n, m in meshes.items()}
     centers = {n: tm.transform_points([m.center_mass], undo[n])[0] for n, m in meshes.items()}
     weights = [float(m.volume) for m in meshes.values()]
-    feet, method = _feet(meshes, world)
+    expected=4 if stance=="quadruped" else 2
+    active=stance in ("biped","quadruped")
+    feet, tracking = _feet(meshes, world,expected)
 
     def screen(transforms):
         com = np.average([tm.transform_points([c], transforms[n])[0] for n, c in centers.items()],
                          weights=weights, axis=0)
         floor = min(float(tm.transform_points(v, transforms[n])[:, 2].min()) for n, v in world.items())
-        result = dict(status="unknown" if stance == "biped" else "not_applicable",
+        result = dict(status="unknown" if active else "not_applicable",
                       com_mm=com.round(5).tolist(), lowest_z_mm=round(floor, 5), foot_delta_mm=None,
                       contact_feet=None, margin_mm=None, sensitivity=[])
-        if len(feet) != 2:
+        if len(feet) != expected:
             return result
         points = [tm.transform_points(v, transforms[n]) for n, v in feet]
         minima = [float(p[:, 2].min()) for p in points]
         result.update(foot_minima_z_mm=[round(v, 5) for v in minima],
-                      foot_delta_mm=round(abs(minima[0]-minima[1]), 5))
+                      foot_delta_mm=round(max(minima)-min(minima), 5))
         for band in BANDS:
             patches = [p[p[:, 2] <= floor+band+1e-6, :2] for p in points]
             count = sum(len(p)>0 for p in patches)
@@ -126,8 +103,8 @@ def standing_screen(meshes, parts, pose, stance="biped"):
             result["sensitivity"].append(dict(band_mm=band, contact_feet=count, margin_mm=margin))
         first = result["sensitivity"][0]
         result.update(contact_feet=first["contact_feet"], margin_mm=first["margin_mm"])
-        if stance == "biped":
-            if first["contact_feet"] != 2:
+        if active:
+            if first["contact_feet"] != expected:
                 result["status"] = "insufficient_contact"
             elif first["margin_mm"] is not None:
                 margins = [s["margin_mm"] for s in result["sensitivity"] if s["margin_mm"] is not None]
@@ -139,7 +116,7 @@ def standing_screen(meshes, parts, pose, stance="biped"):
                     result["status"] = "outside"
         return result
 
-    return dict(stance=stance, foot_method=method, foot_parts=[k for k, _ in feet],
+    return dict(stance=stance, foot_method=tracking["method"], tracking=tracking, foot_parts=[k for k, _ in feet],
                 rest=screen({k: np.eye(4) for k in meshes}), pose=screen(pose),
                 physically_verified=False, nominal_band_mm=BANDS[0])
 
@@ -202,7 +179,7 @@ def review_kit(out: Path, stance="biped", *, combined=False) -> dict:
                 f"{k}: STL differs from assembly report")
         meshes[k] = mesh
     standing = standing_screen(meshes, assembly["parts"], motion["pose"]["transforms"], stance)
-    report = dict(version="4.3", source_sha256=assembly["source_sha256"], standing=standing,
+    report = dict(version="4.4", source_sha256=assembly["source_sha256"], standing=standing,
                   printability=print_screen(meshes), local_fit=export_local(out, assembly, meshes, combined=combined))
     (out/"physical_review.json").write_text(json.dumps(report, ensure_ascii=False, indent=2,
                                                       allow_nan=False)+"\n", encoding="utf-8")

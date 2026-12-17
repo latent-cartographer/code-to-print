@@ -1,4 +1,4 @@
-"""V4.3 holding-torque gate, shared by adaptive search and replay.
+"""V4.4 holding-torque gate, shared by adaptive search and replay.
 
 A process-bound measurement can qualify only the named, fully resolved interface.
 Legacy torque hints can rule out a weak design, never qualify it for production.

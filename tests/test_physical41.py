@@ -60,7 +60,7 @@ class StanceChecks(unittest.TestCase):
         raw = arch.to_mesh()
         body = tm.Trimesh(raw.vert_properties[:,:3], raw.tri_verts)
         r = stance({"body":body})
-        self.assertEqual(r["foot_method"], "lower_8pct_components")
+        self.assertEqual(r["foot_method"], "tracked_soles")
         self.assertEqual(r["rest"]["contact_feet"], 2)
         self.assertFalse(r["physically_verified"])
         self.assertEqual(stance({"body":box([6,6,6],[0,0,3])})["rest"]["status"], "unknown")

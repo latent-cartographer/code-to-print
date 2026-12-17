@@ -269,16 +269,14 @@ def generate_anatomy_qa(
     output_path: Path,
     bg_threshold: int = 238,
     panel_size: int = 600,
+    form=None,
 ) -> Path:
-    """
-    Gate-1 Anatomy Microscope:
-    Automatically detects foreground bounds and renders a 2x2 high-magnification QA grid:
-      1. HEAD & FACE
-      2. VIEWER-LEFT HAND / ARM (CHARACTER RIGHT) — check opposable shorter thumb + 4 fingers!
-      3. VIEWER-RIGHT & CHEST HAND (CHARACTER LEFT) — check opposable shorter thumb + 4 fingers!
-      4. FEET & GROUND PLANE — check both soles rest evenly on red ground baseline.
-    """
-    img = Image.open(input_path).convert("RGB")
+    """Derive a QA grid for the observed body form, retaining natural hands and paws."""
+    from anatomy2d import regions
+    with Image.open(input_path) as raw:
+        rgba=raw.convert("RGBA")
+        img=Image.new('RGB',raw.size,'white')
+        img.paste(rgba,mask=rgba.getchannel('A'))
     rgb = np.asarray(img)
     h, w = rgb.shape[:2]
 
@@ -309,18 +307,11 @@ def generate_anatomy_qa(
                 by1 = min(h, by0 + int(sys_.max() - sys_.min()) + 2 * pad)
         return (bx0, by0, max(bx0 + 16, bx1), max(by0 + 16, by1))
 
-    # 4 critical anatomical inspection zones
-    head_box = _region_box(0.22, -0.02, 0.78, 0.27, tighten=True)
-    left_hand_box = _region_box(-0.04, 0.24, 0.50, 0.70, tighten=True)
-    right_hand_box = _region_box(0.30, 0.16, 1.04, 0.62, tighten=True)
-    feet_box = _region_box(-0.04, 0.74, 1.04, 1.04, tighten=False)
-
-    panels = [
-        ("01 / HEAD & FACE  (CHECK SYMMETRY / EYES / CREST)", _fit_panel_zoom(img, head_box, panel_size)),
-        ("02 / VIEWER-LEFT HAND [CHAR RIGHT]  (CHECK SHORTER THUMB!)", _fit_panel_zoom(img, left_hand_box, panel_size)),
-        ("03 / VIEWER-RIGHT & CHEST HAND [CHAR LEFT]  (CHECK THUMB!)", _fit_panel_zoom(img, right_hand_box, panel_size)),
-        ("04 / FEET & GROUND BASELINE  (RED LINE = LOWEST SOLE)", _fit_panel_zoom(img, feet_box, panel_size, draw_baseline_y=fy1)),
-    ]
+    targets=regions(fg,form)
+    panels=[]
+    for k,(box,label) in enumerate(zip(targets['boxes'],targets['labels'])):
+        region=_region_box(*box,tighten=k!=3)
+        panels.append((f"0{k+1} / {label}",_fit_panel_zoom(img,region,panel_size,draw_baseline_y=fy1 if k==3 else None)))
 
     pad = 16
     top_banner = 62
@@ -341,7 +332,7 @@ def generate_anatomy_qa(
     )
     draw.text(
         (pad, 38),
-        "MANDATORY CHECK BEFORE 3D: 4 fingers + 1 SHORTER opposable thumb on BOTH hands, crisp claws, level feet.",
+        "Compare extremities to the original. Inspect hidden roots in reverse views and each ground contact.",
         fill=(235, 118, 92),
         font=sub_font,
     )

@@ -1,4 +1,4 @@
-"""V4.3. Compare actual geometry on the same cut, then verify the complete assembly."""
+"""V4.4. Compare actual geometry on the same cut, then verify the complete assembly."""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -16,7 +16,7 @@ from assembly_orientation import rank, recommend
 from assembly_planner import propose
 
 
-def initial(source, bed, regions, wall, magnetic, baseline):
+def initial(source, bed, regions, wall, magnetic, baseline, _scan=None):
     if baseline is not None:
         fixed = json.loads(Path(baseline).read_text(encoding="utf-8"))
         build(source, fixed)
@@ -30,7 +30,7 @@ def initial(source, bed, regions, wall, magnetic, baseline):
         lo, hi = np.array(source.bounding_box()).reshape(2, 3)
         provisional_bed = np.maximum(bed, np.linalg.norm(hi-lo)+32).tolist()
         _, fixed, report = propose(source, provisional_bed, regions=regular, wall=wall, magnetic=magnetic,
-                                   allow_empty="shoulders" in regions)
+                                   allow_empty="shoulders" in regions, _scan=_scan)
     else:
         require("shoulders" in regions and not magnetic, "invalid regions")
         fixed = dict(version=1, cuts=[], min_wall_mm=wall)
@@ -128,6 +128,13 @@ def compare(a, cut, cfg, section, wall, usable, step, *, pose=None, provisional=
     measured = cfg["holding_nmm"].get(child, {})
     rows, options = [], []
     choices = list(proposals(cut))
+    if child=="head" and cfg["required"].get(child)=="swivel":
+        # Broad-bearing swivels retain the same reach/radius limit as a small pivot.
+        # A larger hollow crown is considered only for a sufficiently wide measured neck.
+        from math import pi
+        diameter=2*np.sqrt(section.get('area_mm2',0)/pi)
+        for d in (8,10,12,14):
+            if diameter>=2*d:choices.append((f"swivel-{d}","swivel",d))
     evidence = cfg["holding_evidence"].get(child, {})
     known = {id_ for id_, kind, d in choices if kind in MOVING}
     require(measured.keys() <= known, f"{child}: unknown candidate in holding_nmm")
@@ -211,15 +218,39 @@ def support_constraints(cfg, names, pose):
     return {n: "fixed" for n in sorted(supports - explicit)} if names - supports else {}
 
 
-def plan_adaptive(source, bed, *, regions, wall, magnetic, step, profile=None,
+def plan_adaptive(source,bed,*,regions,wall,magnetic,step,profile=None,preferences=None,baseline=None,
+                  pose=None,source_hash=None,validate_export=None):
+    """Retry other anatomical sections if a valid fixed cut fails its rotating interface."""
+    args=dict(regions=regions,wall=wall,magnetic=magnetic,step=step,profile=profile,
+              preferences=preferences,baseline=baseline,pose=pose,source_hash=source_hash,
+              validate_export=validate_export)
+    if baseline is not None or tuple(regions)!=("neck",):
+        return _adaptive(source,bed,**args)
+    from assembly_landmarks import scan
+    choices=scan(source,regions).get("neck",[])
+    require(choices,"no distinct, supported neck valley")
+    log=[]
+    for hit in choices[:16]:
+        if hit.score<.50:continue
+        try:
+            result=_adaptive(source,bed,**args,_scan={"neck":[hit]})
+        except ValueError as exc:
+            log.append(dict(section=hit.summary(),reason=str(exc)[:900]))
+            continue
+        result[2]["selection"]["earlier_sections"]=log
+        return result
+    raise ValueError(f"no valid pivot on {len(log)} distinct head sections: {log[-1:]}")
+
+
+def _adaptive(source, bed, *, regions, wall, magnetic, step, profile=None,
                   preferences=None, baseline=None, pose=None, source_hash=None,
-                  validate_export=None):
+                  validate_export=None, _scan=None):
     cfg = settings(profile, preferences)
     require(1 <= number(step, "step_deg") <= 5, "step_deg must be between 1 and 5")
     usable = vector(bed, 3, "build_volume_mm") - [16, 16, 0]
     require(np.all(usable > 0), "bed too small")
     wall = positive(wall, "min_wall_mm")
-    fixed, landmarks, skipped = initial(source, bed, regions, wall, magnetic, baseline)
+    fixed, landmarks, skipped = initial(source, bed, regions, wall, magnetic, baseline, _scan)
     wall = positive(fixed.get("min_wall_mm", 1.2), "min_wall_mm")
     cuts = fixed["cuts"]
     names = {cut["child"] for cut in cuts}

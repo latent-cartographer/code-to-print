@@ -1,4 +1,4 @@
-"""Code-to-Print 4.3. Route explicit tasks and seal a checked, experimental delivery."""
+"""Code-to-Print 4.4. Route explicit tasks and seal a checked, experimental delivery."""
 from __future__ import annotations
 
 import argparse
@@ -19,10 +19,10 @@ from slice_check import read,save,digest,ROOT
 from assembly_geometry import require
 from compare_kits import master_files,candidates,plates,slice_all,summarize
 
-VERSION='4.3.1'
+VERSION='4.4.0'
 GOALS=('appearance','fixed','motion','video')
 SCRIPTS=ROOT/'scripts'
-COMMANDS={'master':'master_for_print.py','split':'split_for_print.py','views':'prep_and_split.py',
+COMMANDS={'local':'local_mvl.py','intake':'intake.py','master':'master_for_print.py','split':'split_for_print.py','views':'prep_and_split.py',
           'orient':'orientation_variants.py','slice':'slice_check.py','cleanup':'cleanup_log.py',
           'video-qa':'verify_video.py','manifest':'kit_manifest.py','posture':'posture.py'}
 
@@ -38,7 +38,8 @@ def doctor():
     required=['numpy','scipy','PIL','matplotlib','trimesh','manifold3d','skimage','networkx','lxml']
     missing=[n for n in required if find_spec(n) is None]
     require(not missing,f'missing dependencies {missing}')
-    for name in [*COMMANDS.values(),'adaptive_planner.py','physical_review.py','compare_kits.py','plate_audit.py',
+    for name in [*COMMANDS.values(),'feature_contract.py','anatomy2d.py','route44.py','ground.py',
+                 'branches.py','native44.py','branch_repair.py','fidelity.py','morphology.py','adaptive_planner.py','physical_review.py','compare_kits.py','plate_audit.py',
                  'render_model_showcase.mjs','synth_showcase_audio.mjs','release_report.py']:
         require((SCRIPTS/name).is_file(),f'missing module {name}')
     for file in ['scripts/native/depth.cpp','scripts/native/overlap.cpp','scripts/film/print/camera.mm',
@@ -47,7 +48,7 @@ def doctor():
                  'scripts/revision_audit.py','scripts/revision_study.py','scripts/revision_print.py',
                  'scripts/revision_report.py','scripts/visible_screen.py','scripts/visible_surface.py',
                  'scripts/revision_motion.py','scripts/revision_geometry.py','scripts/camera_plan.py']:
-        require((ROOT/file).is_file(),f'missing 4.3 workflow asset {file}')
+        require((ROOT/file).is_file(),f'missing 4.4 workflow asset {file}')
     source=hashlib.sha256()
     for p in sorted([ROOT/'ctp',*(p for p in SCRIPTS.rglob('*') if p.is_file()
             and p.suffix in ('.py','.mjs','.cpp','.h','.mm','.metal')),*(ROOT/'templates').glob('*.json'),
@@ -59,6 +60,7 @@ def doctor():
                 dirty=bool(commit and git('status','--porcelain')),code_sha256=source.hexdigest(),
                 python=sys.version.split()[0],capabilities=dict(master=True,adaptive=True,local_fit=True,
                 surface_compare=bool(shutil.which('clang++') or shutil.which('g++')),
+                image_intake=True,shape_routing=True,feature_review=True,local_mlx=find_spec('mlx') is not None,
                 pose_retention=True,mixed_plate=True,posture=True,revision_identity=True,
                 automatic_seams=bool(shutil.which('clang++') or shutil.which('g++')),
                 joint_local_retry=True,off_grid_test=True,clearance_relief=True,
@@ -103,6 +105,9 @@ def seal(root,strict=False):
     from verify_video import verify_video
     require(not (root/'manifest.json').exists(),'sealed package: verify or use a new directory')
     task=read(root/'task.json')
+    if task.get('inspection_required'):
+        require((root/'final/result.json').is_file(),'run ctp accept after reviewing final evidence')
+    strict=bool(strict or task.get('slicing_requested'))
     info=read(root/'master/dfm_report.json')
     require(task['source_sha256']==info['source_sha256'],'input differs from master')
     master_files(root)
@@ -159,6 +164,16 @@ def seal(root,strict=False):
         release['surface_review']=verify_candidates(root)
     elif stages['adaptive']:
         release['surface_screen']='not_performed'
+    if 'goal_status' in task:
+        from route44 import validated
+        release['workflow']=validated(root)
+        if any(row['state'] in ('blocked','review') for row in task['goal_status'].values()):
+            release['status']='partial'
+        if (root/'native/plates.json').exists():
+            from native44 import verify_native
+            release['native']=verify_native(root)
+            release['plates']+=len(release['native'])
+            release['sliced']+=len(release['native'])
     save(root/'release.json',release)
     report(root,data,release)
     build(root)
@@ -199,6 +214,24 @@ def stage_workspace(dest,keep):
 
 
 def execute(a):
+    from intake import begin,IMAGES,approved_mesh,check,validate_goals
+    from route44 import attach,plan,independent,final_assets
+    validate_goals(a.goals)
+    auto=a.goals==['auto']
+    intake=a.source.resolve() if a.source.is_dir() else None
+    if auto or a.source.suffix.lower() in IMAGES:
+        require(not any([a.spec,a.preferences,a.recipe,a.pose,a.revision,a.prior_project,a.prior_reprint,
+                         a.view_sheet,a.seams,a.stance is not None,a.step_deg is not None]),
+                'auto and image intake have no manual geometry, stance, recipe or previous-project inputs')
+    if not intake and a.source.suffix.lower() in IMAGES:
+        return begin(a.source,a.out_dir,a.goals)
+    if intake:
+        a.source=approved_mesh(intake)
+        require(check(intake,True)['goals']==a.goals,'the requested goals changed after intake')
+        require(not a.out_dir.resolve().is_relative_to(intake),'keep outputs outside image evidence')
+    if auto:a.goals=['appearance','fixed','motion']
+    if a.stance is None:a.stance='biped'
+    if a.step_deg is None:a.step_deg=1
     from master_spec import read_object,resolve
     from master_for_print import DEFAULT_SPEC,TEMPLATES_DIR
     for file in (a.source,a.spec,a.preferences,a.recipe,a.pose,a.studio,a.revision,a.prior_project,a.prior_reprint,a.view_sheet):
@@ -249,6 +282,12 @@ def execute(a):
         inputs.mkdir(exist_ok=True)
         for f in (a.source,a.spec,a.recipe,a.revision,a.preferences,a.pose):
             if f:shutil.copyfile(f,inputs/f.name)
+        task=read(root/'task.json')
+        observed=attach(root,intake,task) if intake else None
+        task['slicing_requested']=bool(a.studio)
+        task['workflow']='4.4'
+        if intake or a.name:task['title']=a.name or intake.name
+        save(root/'task.json',task)
         if a.view_sheet:
             sheet=inputs/('reference_sheet'+a.view_sheet.suffix)
             shutil.copyfile(a.view_sheet,sheet)
@@ -258,16 +297,34 @@ def execute(a):
         args=[sys.executable,'-B',SCRIPTS/'master_for_print.py',a.source,'--out-dir',root/'master']
         for key,val in [('spec',a.spec),('preferences',a.preferences),('name',a.name)]:
             if val:args+=['--'+key,val]
-        subprocess.run(args,check=True)
-        candidates(root,a.goals,recipe,a.step_deg,a.stance,pose,auto_motion=auto_motion)
-        if 'motion' in a.goals and status['capabilities']['surface_compare']:
+        if auto:
+            result=subprocess.run(args,capture_output=True,text=True)
+            print(result.stdout,flush=True)
+            if result.returncode:
+                detail=result.stderr.strip().splitlines()[-1] if result.stderr.strip() else 'master stage interrupted'
+                require(result.returncode==2 and not (root/'master').exists() and
+                        any(k in detail.lower() for k in ('deck','base','socket','merged','arrangement','contact zone')),
+                        detail)
+                print('[base] blocked:',detail,flush=True)
+                task['goal_status']={'base':dict(state='blocked',reason=detail)}
+                subprocess.run([*args,'--base-style','none'],check=True)
+        else:subprocess.run(args,check=True)
+        route=plan(root,task,observed,auto)
+        independent(root,task,route,auto)
+        auto_motion=task['seam_mode'] in ('auto','require')
+        if task['stages']['adaptive'] and status['capabilities']['surface_compare']:
             from visible_screen import compare_candidates
             compare_candidates(root)
-        with tempfile.TemporaryDirectory(prefix='ctp43-stage-') as tmp:
+        with tempfile.TemporaryDirectory(prefix='ctp44-stage-') as tmp:
             work=Path(tmp).resolve()
             if auto_motion:
                 from automatic_seams import automatic
                 revision=automatic(root,work,studio=bool(a.studio),film='video' in a.goals)
+                if not revision:
+                    task=read(root/'task.json')
+                    task['goal_status']['seams']=dict(state='review',reason=read(root/'automatic.json')['reason'])
+                    task['goal_status']['motion']=dict(state='review',reason='initial candidate only, recut not approved')
+                    save(root/'task.json',task)
             elif revision:
                 from revision_study import study
                 study(root,revision,a.prior_project,work)
@@ -279,11 +336,17 @@ def execute(a):
                     require(status['capabilities']['camera_metal'],'A1 camera requires macOS Metal, clang++ and FFmpeg')
                     from revision_video import render_revision
                     render_revision(root,work)
+            if auto and a.studio and not revision:
+                from native44 import generate_native
+                generate_native(root,a.studio.resolve(),work)
         if 'video' in a.goals:render(root)
-        seal(root,bool(a.studio))
+        if auto or intake:final_assets(root)
+        if not intake:seal(root,bool(a.studio))
         require(not dest.exists(),'output path changed during run')
         root.rename(dest)
-    print(dest/'index.html')
+    if intake:
+        print('Awaiting final inspection. Review',dest/'final/check.json','then ctp accept DIR observation.json')
+    else:print(dest/'index.html')
 
 
 def cli():
@@ -306,9 +369,12 @@ def cli():
     r.add_argument('--prior-project',type=Path,help='Actual previous, unsliced Bambu project for minimum reprint')
     r.add_argument('--prior-reprint',type=Path,help='Check a previous patch plate for already printed replacements')
     r.add_argument('--keep-work',action='store_true',help='Retain .partial evidence on failure, never mark it as complete')
-    r.add_argument('--goals',choices=GOALS,nargs='+',required=True)
-    r.add_argument('--stance',choices=('biped','stand','handheld'),default='biped')
-    r.add_argument('--step-deg',type=float,default=1)
+    r.add_argument('--goals',choices=(*GOALS,'auto'),nargs='+',required=True)
+    r.add_argument('--stance',choices=('biped','quadruped','stand','handheld'),default=None)
+    r.add_argument('--step-deg',type=float,default=None)
+    accept=sub.add_parser('accept',help='Validate the final images and seal an image-origin package')
+    accept.add_argument('root',type=Path)
+    accept.add_argument('observation',type=Path)
     for name in ('seal','verify','zip','compare','slice-all','render'):
         c=sub.add_parser(name)
         c.add_argument('root',type=Path)
@@ -329,6 +395,13 @@ def cli():
             from release_report import validate_index
             inventory=verify(root)
             validate_index(root)
+            if (root/'task.json').is_file() and read(root/'task.json').get('workflow')=='4.4':
+                from route44 import validated
+                release=read(root/'release.json')
+                require(release['workflow']==validated(root,deep=a.deep),'workflow evidence changed')
+                if 'native' in release:
+                    from native44 import verify_native
+                    require(release['native']==verify_native(root),'native slice evidence changed')
             if (root/'visible-screen.json').is_file():
                 from visible_screen import verify_candidates
                 require(verify_candidates(root)==read(root/'release.json')['surface_review'],'surface report changed')
@@ -339,6 +412,10 @@ def cli():
                 from revision_audit import audit
                 require(audit(root,deep=a.deep)==read(root/'release.json')['revision'],'release differs from revision audit')
             print('verified',inventory['file_count'],'files')
+        elif a.action=='accept':
+            from route44 import validated
+            validated(root,observation=a.observation,deep=True)
+            print(seal(root,read(root/'task.json')['slicing_requested'])['status'],root/'index.html')
         elif a.action=='zip':print(archive(root,a.file.resolve()))
         elif a.action=='seal':print(seal(root,a.require_slices)['status'])
         elif a.action=='compare':summarize(root)

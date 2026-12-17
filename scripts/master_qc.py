@@ -40,6 +40,40 @@ def footprint(feet, limit, gap):
     return outline.offset(gap, circular_segments=32)
 
 
+def fitted_radii(feet, center, radii, sides, angle, depth, gap, chamfer, bed):
+    """Enclose the real, expanded foot projection within the *inside* edge of the groove.
+
+    A bounding rectangle alone can leave four widely spaced corners off an octagonal deck.
+    Each regular polygon edge is a half-space in scaled coordinates. Grow both axes
+    proportionally up to the actual machine limit. Never reduce the socket or the figure.
+    """
+    outline = footprint(feet, depth, gap + .65)
+    vertices = np.vstack(outline.to_polygons()) - center
+    theta = np.arange(sides) * 2*np.pi/sides + np.radians(angle)
+    normals = np.c_[np.cos(theta+np.pi/sides),np.sin(theta+np.pi/sides)]
+    from scipy.spatial import ConvexHull
+    vertices = vertices[ConvexHull(vertices).vertices]
+    initial = np.array(radii, dtype=float)
+    extra = np.array([0.,5.2 if sides==8 else 0.])
+    limit = (np.array(bed[:2])-extra-6)/(2*np.max(np.abs(np.c_[np.cos(theta),np.sin(theta)]),0))
+    def fit(factor):
+        r = np.minimum(initial*factor,limit)
+        inner = r - (chamfer + 5.4)
+        ok = (min(inner)>0 and np.max(np.einsum('ij,kj->ik',vertices/inner,normals)) < np.cos(np.pi/sides)-1e-6)
+        return r,ok
+    lo,hi = 1.,max(1.,float(np.max(limit/initial)))
+    require(fit(hi)[1],'projected sockets exceed available deck inside the groove')
+    if fit(1.)[1]:hi=1.
+    else:
+        for _ in range(22):
+            mid=(lo+hi)*.5
+            if fit(mid)[1]:hi=mid
+            else:lo=mid
+    result=fit(hi)[0]
+    return result,dict(method='projected_footprint_halfspaces',initial_radii_mm=initial.tolist(),
+                radii_mm=result.tolist(),floor_guard_mm=.65,expanded=bool(np.any(result>initial+1e-6)))
+
+
 def floor_check(feet, base, floor, depth, gap):
     # The whole insertion footprint must have a continuous floor under it.
     column = md.Manifold.extrude(footprint(feet, depth, gap), floor - .02).translate([0, 0, .01])
@@ -65,12 +99,22 @@ def clear_sockets(feet, base, floor, depth, gap):
         require(volume(tool) > SOCKET_EPS, "invalid clearance cutter")
         updated = base - tool
         require(volume(updated) > SOCKET_EPS, "socket cut removed entire base")
+    shells=sorted(updated.decompose(),key=lambda p:-p.volume())
+    # Coplanar boolean cuts can leave zero-size crumbs on the top face. Discard only
+    # sub-coordinate-tolerance components on that plane and record every one.
+    crumbs=[]
+    for part in shells[1:]:
+        b=np.array(part.bounding_box()).reshape(2,3)
+        require(max(np.ptp(b,axis=0))<POSITION_EPS and abs(part.volume())<POSITION_EPS**3 and
+                max(abs(b[:,2]-(floor+depth)))<POSITION_EPS,'base contains disconnected solids after socket cut')
+        crumbs.append(dict(volume_mm3=part.volume(),bounds_mm=b.tolist()))
+    if crumbs:updated=shells[0]
     require(len(updated.decompose()) == 1, "base contains disconnected solids after socket cut")
     after = sweep(feet, updated, floor, depth) if before["hits"] else before
     require(not after["hits"], "socket path still blocked after relief")
     missing = floor_check(feet, updated, floor, depth, gap)
     return updated, dict(direction="-Z", depth_mm=depth, floor_z_mm=floor, xy_clearance_mm=gap,
-                         tolerance_mm3=SOCKET_EPS, relief_applied=bool(before["hits"]),
+                         tolerance_mm3=SOCKET_EPS, numerical_debris=crumbs, relief_applied=bool(before["hits"]),
                          extra_cut_mm3=round(volume(base)-volume(updated), 6),
                          missing_floor_mm3=missing, before=before, after=after,
                          validation="Discrete rigid insertion only. Physical fit untested.")

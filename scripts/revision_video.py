@@ -272,15 +272,15 @@ def finish(d,work):
         encode(job,job/'print.mp4')
         score(job,None if key=='full' else work/'full')
         if key=='full':
-            f=movie/'A1-v4.3-showcase.mp4'
-            mux(['-i',work/'product.mp4'],job/'showcase.wav',f,'Code-to-Print 4.3 · 可动装配展示',work)
+            f=movie/'A1-v4.4-showcase.mp4'
+            mux(['-i',work/'product.mp4'],job/'showcase.wav',f,'Code-to-Print 4.4 · 可动装配展示',work)
             media['showcase']=qa(f,660,tail,PRODUCT_CUTS[:-1])
         title='完整打印' if key=='full' else '补打'
-        target=movie/f'A1-v4.3-{key}.mp4'
+        target=movie/f'A1-v4.4-{key}.mp4'
         listing=work/(key+'.txt')
         listing.write_text(f"file '{key}/print.mp4'\nfile 'product.mp4'\n")
         mux(['-f','concat','-safe','0','-i',listing],job/'combined.wav',target,
-            f'Code-to-Print 4.3 · A1 {title}预演及成品展示',work)
+            f'Code-to-Print 4.4 · A1 {title}预演及成品展示',work)
         sig=frame_signatures(job/'print.mp4')
         require(len(sig)==780,'plate render incomplete')
         media[key]=qa(target,1440,sig+tail,[*CAMERA_CUTS[:-1],*[780+x for x in PRODUCT_CUTS[:-1]]])

@@ -167,11 +167,23 @@ def local_split(source, origin, axis, first_guard):
     child = caps.pop(selected[0])
     for other in caps:
         below += other
+    # A beard or strand can dip below a neck plane and connect exclusively to the head.
+    # Track the one parent touched by the reflected stock probe. Rejoin other shells
+    # to the cap only if they form a single closed solid, retaining volume and cut area.
+    lower=below.decompose()
+    restored=0
+    if len(lower)>1:
+        probe=first_guard.mirror(axis).translate(axis*float(2*(axis@origin)))
+        roots=[i for i,part in enumerate(lower) if volume(part ^ probe)>EPS]
+        require(len(roots)==1,'ambiguous stock under plane')
+        below=lower.pop(roots[0])
+        restored=len(lower)
+        child=Solid.batch_boolean([child,*lower],md.OpType.Add)
     check_part(below, "remainder")
     check_part(child, "detached piece")
     delta = abs(volume(source) - volume(below) - volume(child))
     require(delta <= max(EPS, volume(source) * 1e-8), "split changed the source volume")
-    return below, child, dict(other_caps_preserved=len(caps), split_error_mm3=delta)
+    return below, child, dict(other_caps_preserved=len(caps), split_error_mm3=delta, dependent_lobes=restored)
 
 
 def insertion(fixed, moving, axis):

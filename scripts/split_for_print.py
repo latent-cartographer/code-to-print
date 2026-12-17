@@ -317,7 +317,7 @@ def main():
     cli.add_argument("--waist-ball", action="store_true", help="Try a 10 mm ball in place of the waist dowels")
     cli.add_argument("--step-deg", type=float, help="V3/V4 sweep resolution, 1 to 5 degrees (default 3)")
     cli.add_argument("--pose", type=Path, help="V3/V4 pose JSON with child names and local axis angles")
-    cli.add_argument("--stance", choices=("biped","stand","handheld"), default="biped")
+    cli.add_argument("--stance", choices=("biped","quadruped","stand","handheld"), default="biped")
     mode.add_argument("--auto", action="store_true", help="Plan fixed joints on an upright figurine")
     cli.add_argument("--regions", nargs="+", choices=(*REGIONS, "shoulders"),
                      help="Default: waist neck wrists, plus knees for V3/V4 and shoulders for V4")

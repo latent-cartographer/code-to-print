@@ -1,4 +1,4 @@
-"""Cross-stage checks of the V4.3 entry, dispatch, profile, slice and package contracts."""
+"""Cross-stage checks of the V4.4 entry, dispatch, profile, slice and package contracts."""
 import json
 from pathlib import Path
 import subprocess
@@ -28,7 +28,7 @@ class FlowTests(unittest.TestCase):
         dst.symlink_to(ROOT,target_is_directory=True)
         out=subprocess.check_output([dst/'ctp','doctor'],cwd=self.dir,text=True)
         data=json.loads(out)
-        self.assertEqual(data['version'],'4.3.1')
+        self.assertEqual(data['version'],'4.4.0')
         self.assertEqual(data['root'],str(ROOT))
         self.assertEqual(data['code_sha256'],doctor()['code_sha256'])
 

@@ -96,7 +96,11 @@ def check_cap(cap, hit, height):
     if hit.region == "knees":
         require(.19 < length < .49 and .00036 < relative_volume < .004,
                 "extremity outside lower-leg scale")
-    if hit.region == "neck":
+    if hit.region=="neck" and hit.family in ("short-limbed","quadruped"):
+        require(hit.peak_width>0 and hi[0]-lo[0]>=.90*hit.peak_width and
+                .09*height<hi[2]-lo[2]<.9*height and relative_volume>.001,
+                "separated cap does not contain the measured head lobe")
+    elif hit.region == "neck":
         require(.165 < length < .53 and .00048 < relative_volume < .009,
                 "extremity outside head scale")
     if hit.region == "waist":
@@ -154,7 +158,7 @@ def variants(source, choices, height):
         yield choices[-1]
 
 
-def propose(source, bed, *, regions=DEFAULT, wall=1.2, magnetic=False, allow_empty=False):
+def propose(source, bed, *, regions=DEFAULT, wall=1.2, magnetic=False, allow_empty=False, _scan=None):
     from assembly_orientation import recommend
     check_part(source, "source")
     wall = positive(wall, "min_wall_mm")
@@ -163,7 +167,7 @@ def propose(source, bed, *, regions=DEFAULT, wall=1.2, magnetic=False, allow_emp
     lo, hi = np.array(source.bounding_box()).reshape(2, 3)
     height = hi[2]-lo[2]
     require(wall < height, "min_wall_mm exceeds figure height")
-    choices = scan(source, regions)
+    choices = scan(source, regions) if _scan is None else _scan
     assembly = Assembly({"body": source})
     plan = dict(version=1, expected_size_mm=(hi-lo).round(5).tolist(), min_wall_mm=wall, cuts=[])
     report = dict(planner_version="2.0", regions=list(regions), magnetic_hands=magnetic,

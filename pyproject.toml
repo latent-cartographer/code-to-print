@@ -1,6 +1,6 @@
 [project]
 name = "code-to-print-skill"
-version = "4.3.1"
+version = "4.4.0"
 description = "Reusable Code-to-Print DFM, Mesh Repair, Custom Base & Bambu Studio 3MF Mastering Toolkit"
 requires-python = ">=3.11,<3.13"
 dependencies = [
@@ -14,3 +14,6 @@ dependencies = [
     "networkx>=3.3",
     "lxml>=5.2",
 ]
+
+[project.optional-dependencies]
+local = ["mlx==0.31.2; sys_platform == 'darwin' and platform_machine == 'arm64' and python_version >= '3.11'"]

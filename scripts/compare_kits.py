@@ -65,14 +65,16 @@ def merge_prefs(master, raw):
     return effective
 
 
-def candidates(root, goals, recipe=None, step=1, stance="biped", pose=None, *, auto_motion=False):
+def candidates(root, goals, recipe=None, step=1, stance="biped", pose=None, *, auto_motion=False, reuse_intact=False):
     from split_for_print import run
     from orientation_variants import alternative
     src,bed,prefs=master_files(root)
     kit,inputs=root/'kits',root/'inputs'
     inputs.mkdir(exist_ok=True)
     if 'appearance' in goals or 'motion' in goals:
-        intact(root)
+        if reuse_intact:
+            require(digest(kit/'U/body.stl')==digest(src),'uncut evidence changed')
+        else:intact(root)
     if 'fixed' in goals:
         run(src,None,kit/'F',bed,auto=True)
     if 'motion' not in goals: return

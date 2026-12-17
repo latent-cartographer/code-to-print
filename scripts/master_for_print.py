@@ -137,8 +137,13 @@ def load_any_mesh(path: Path) -> trimesh.Trimesh:
 
     mesh = trimesh.Trimesh(vertices=mesh.vertices.copy(), faces=mesh.faces.copy(), process=True)
     mesh.remove_unreferenced_vertices()
+    # A valid, small metre-scale GLB may contain skinny but non-zero triangles.
+    # Removing those by an absolute tolerance can puncture an otherwise closed shell.
+    if mesh.is_volume and np.all(mesh.area_faces>0) and mesh.unique_faces().all():
+        return mesh
     mesh.update_faces(mesh.nondegenerate_faces())
     mesh.update_faces(mesh.unique_faces())
+    mesh.remove_unreferenced_vertices()
     return mesh
 
 
@@ -280,78 +285,54 @@ def ensure_printable_manifold(
 
 
 def audit_foot_leveling(mesh: trimesh.Trimesh) -> dict[str, Any]:
-    """Check whether left (-X) and right (+X) stance feet sit evenly on the Z=0 build plate."""
-    verts = mesh.vertices
-    lower = verts[verts[:, 2] <= min(18.0, mesh.extents[2] * 0.14)]
-    left = lower[lower[:, 0] < -2.0]
-    right = lower[lower[:, 0] > 2.0]
-    if len(left) < 10 or len(right) < 10:
-        return dict(left_z_min_mm=None, right_z_min_mm=None, delta_mm=None, level_ok=None,
-                    status="unknown", reason="insufficient foot samples", tolerance_mm=0.05)
-    lz = float(left[:, 2].min())
-    rz = float(right[:, 2].min())
-    delta = abs(lz - rz)
-    return {
-        "left_z_min_mm": round(lz, 3),
-        "right_z_min_mm": round(rz, 3),
-        "delta_mm": round(delta, 6),
-        "level_ok": bool(delta <= 0.05),
-        "status": "pass" if delta <= 0.05 else "review", "tolerance_mm": 0.05,
-    }
+    from ground import master_track
+    pts,track=master_track(mesh)
+    base=dict(tolerance_mm=.05,tracking=track)
+    if not pts:
+        return dict(base,left_z_min_mm=None,right_z_min_mm=None,delta_mm=None,level_ok=None,
+                    status="unknown",reason=track["reason"])
+    z=[float(p[:,2].min()) for _,p in pts]
+    diff=max(z)-min(z)
+    # For four-foot figures the two legacy side keys alone are misleading.
+    return dict(base,left_z_min_mm=round(z[0],4) if len(z)==2 else None,
+                right_z_min_mm=round(z[1],4) if len(z)==2 else None,soles_z_mm=np.round(z,6).tolist(),
+                delta_mm=round(diff,6),level_ok=diff<=.05,status="pass" if diff<=.05 else "review")
 
 
-def auto_level_feet(
-    mesh: trimesh.Trimesh,
-    target_height_mm: float,
-    max_delta_to_correct_mm: float = 4.0,
-    max_roll_deg: float = 3.0,
-) -> trimesh.Trimesh:
-    """Apply subtle Y-axis roll correction so left/right planted feet sit dead-level (<= 0.02 mm)."""
-    mesh = mesh.copy()
-    initial = audit_foot_leveling(mesh)
-    if initial["level_ok"] is not False or initial["delta_mm"] > max_delta_to_correct_mm:
-        return mesh
-
-    total_roll_deg = 0.0
-    for _ in range(4):
-        verts = mesh.vertices
-        lower = verts[verts[:, 2] <= min(18.0, mesh.extents[2] * 0.14)]
-        left = lower[lower[:, 0] < -2.0]
-        right = lower[lower[:, 0] > 2.0]
-        if len(left) < 10 or len(right) < 10:
-            break
-        l_idx = int(np.argmin(left[:, 2]))
-        r_idx = int(np.argmin(right[:, 2]))
-        lx, lz = float(left[l_idx, 0]), float(left[l_idx, 2])
-        rx, rz = float(right[r_idx, 0]), float(right[r_idx, 2])
-        delta = abs(rz - lz)
-        if delta <= 0.015 or (rx - lx) < 5.0:
-            break
-        # Rotate around Y axis: z' = -x*sin(theta) + z*cos(theta) => tan(theta) = (rz - lz) / (rx - lx)
-        step_deg = math.degrees(math.atan2(rz - lz, rx - lx))
-        remaining = max_roll_deg - abs(total_roll_deg)
-        if remaining <= 1e-4:
-            break
-        step_deg = max(-remaining, min(remaining, step_deg))
-        rot_y = trimesh.transformations.rotation_matrix(math.radians(step_deg), [0, 1, 0])
-        mesh.apply_transform(rot_y)
-        total_roll_deg += step_deg
-        mesh.apply_translation([0.0, 0.0, -float(mesh.bounds[0, 2])])
-
-    if abs(total_roll_deg) > 1e-4:
-        h = float(mesh.extents[2])
-        if h > 1e-6:
-            mesh.apply_scale(target_height_mm / h)
-        bounds = mesh.bounds
-        cx = 0.5 * (bounds[0, 0] + bounds[1, 0])
-        cy = 0.5 * (bounds[0, 1] + bounds[1, 1])
-        mesh.apply_translation([-cx, -cy, -float(bounds[0, 2])])
-        after = audit_foot_leveling(mesh)
-        print(
-            f"[level] Auto-leveled stance feet by {total_roll_deg:+.3f} deg Y-roll: "
-            f"delta {initial['delta_mm']:.3f} mm -> {after['delta_mm']:.3f} mm."
-        )
-    return mesh
+def auto_level_feet(mesh: trimesh.Trimesh,target_height_mm: float,
+                    max_delta_to_correct_mm: float=4.,max_roll_deg: float=3.) -> trimesh.Trimesh:
+    """Level a persistent pair by roll or a four-foot plane by rigid tilt. Never deform the paws."""
+    from ground import master_track
+    best=mesh.copy()
+    pts,_=master_track(best)
+    if not pts:return best
+    count=len(pts)
+    error=lambda ps:float(np.ptp([v[:,2].min() for _,v in ps]))
+    initial=error(pts)
+    if initial<=.05 or initial>max_delta_to_correct_mm:return best
+    total=0.
+    for _ in range(6):
+        prev=error(pts)
+        if prev<=.015:break
+        lows=np.asarray([v[v[:,2].argmin()] for _,v in pts])
+        if count==2:
+            dx=lows[1,0]-lows[0,0]
+            if dx<=1:break
+            x,y=(lows[1,2]-lows[0,2])/dx,0.
+        else:
+            x,y,_=np.linalg.lstsq(np.c_[lows[:,:2],np.ones(len(lows))],lows[:,2],rcond=None)[0]
+        tilt=min(math.atan(np.hypot(x,y)),math.radians(max_roll_deg)-total)
+        if tilt<1e-6:break
+        trial=best.copy()
+        trial.apply_transform(trimesh.transformations.rotation_matrix(tilt,[-y,x,0]))
+        trial.apply_scale(target_height_mm/trial.extents[2])
+        trial.apply_translation(-np.r_[trial.bounds.mean(0)[:2],trial.bounds[0,2]])
+        trial_pts,_=master_track(trial,count)
+        if not trial_pts or error(trial_pts)>=prev:break
+        best,pts=trial,trial_pts
+        total+=tilt
+    print(f"[level] {count} tracked soles, {math.degrees(total):.4f} deg, spread {initial:.4f} -> {error(pts):.4f} mm")
+    return best
 
 
 # ---------------------------------------------------------------------------
@@ -416,6 +397,12 @@ def build_display_base(
 
     n_sides = 64 if style == "circular" else 8
     ang_off = 0.0 if style == "circular" else 22.5
+    from master_qc import fitted_radii
+    feet = clipped_feet(figure_mani, socket_depth)
+    (half_x, half_y), sizing = fitted_radii(feet, [foot_cx, foot_cy], [half_x, half_y], n_sides, ang_off,
+        socket_depth, clearance_xy, chamfer, spec["printer"]["build_volume_mm"])
+    if socket_record is not None:
+        socket_record["deck_sizing"] = sizing
     base = _beveled_polygon_prism((half_x, half_y), n_sides=n_sides, height=base_h, chamfer=chamfer, angle_offset_deg=ang_off)
 
     # Recessed accent groove ring on top deck
@@ -448,7 +435,6 @@ def build_display_base(
     base = base.translate([foot_cx, foot_cy, 0.0])
 
     # 8-direction Minkowski radial offset cutter for fixed +clearance_xy slip fit
-    feet = clipped_feet(figure_mani, socket_depth)
     floor = base_h - socket_depth
     fig_sunk = feet.translate([0.0, 0.0, floor])
     cutters = [fig_sunk]
@@ -824,7 +810,15 @@ def export_deliverables(
             require(not socket_record["readback"]["hits"], "socket blocked after export")
             socket_record["readback_missing_floor_mm3"] = floor_check(
                 feet, seat, floor, depth, socket_record["xy_clearance_mm"])
-        save("separate_3mf", "separate_for_painting.3mf", {**figure, **base})
+        try:
+            layout({**figure, **base},bed)
+        except ValueError as exc:
+            if 'exceeds bed' not in str(exc):raise
+            save("figure_3mf", "figure.3mf", figure)
+            save("base_3mf", "base_for_painting.3mf", base)
+            if socket_record is not None:socket_record["separate_plate_reason"]=str(exc)
+        else:
+            save("separate_3mf", "separate_for_painting.3mf", {**figure, **base})
         save("merged_3mf", "merged_onepiece.3mf", {slug+"_merged": merged_mesh})
     else:
         save("figure_3mf", "figure.3mf", figure)
