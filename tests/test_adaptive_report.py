@@ -89,8 +89,8 @@ class AdaptiveReportTests(unittest.TestCase):
                     render(assembly, report, self.out)
                 self.check_png("motion_preview.png")
                 self.check_png("pose_preview.png")
-                self.assertTrue(any("MOTION   4.4" in t for t in texts))
-                self.assertTrue(any("POSE   4.4" in t for t in texts))
+                self.assertTrue(any("MOTION   4.5" in t for t in texts))
+                self.assertTrue(any("POSE   4.5" in t for t in texts))
                 if fixed:
                     self.assertIn("Fixed joints", texts)
                     self.assertIn("D-peg", texts)

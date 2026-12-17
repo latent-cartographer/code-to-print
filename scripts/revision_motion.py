@@ -221,7 +221,7 @@ def subtree(data,root):
     return names|{j['pin'] for c in data['cuts'] if c['parent'] in names for j in c['joints'] if 'pin' in j}
 
 
-def entry_paths(screen,spacing=.20):
+def entry_paths(screen,spacing=.20,*,contact_masks=None):
     """Withdraw one connected subtree along its recorded axis, with other parts in place.
 
     The swivel press fit additionally has a compressed-finger check during construction.
@@ -250,6 +250,9 @@ def entry_paths(screen,spacing=.20):
             exemption='split pin only, compressed travel checked on construction'
         else:
             exemption='none'
+        if contact_masks and n in contact_masks:
+            require(contact_masks[n][0]==parent and j['type']=='d_peg','invalid elastic exception')
+            exemption='cam on one elastic tab, matching peg only'
         def projection(name):
             return np.einsum('ij,j->i',parts[name].to_mesh64().vert_properties[:,:3],axis)
         travel=max(0.,max(projection(i).max()for i in fixed)-min(projection(i).min()for i in mobile))+.5
@@ -263,7 +266,11 @@ def entry_paths(screen,spacing=.20):
                 for a in sorted(fixed):
                     other=parts[a].bounding_box()
                     if any(box[k+3]<other[k] or box[k]>other[k+3]for k in range(3)):continue
-                    overlap=volume(parts[a]^moved)
+                    contact=parts[a]^moved
+                    if contact_masks and n in contact_masks and a==parent and b==n:
+                        mask=contact_masks[n][1]
+                        contact=contact-(mask.translate(axis*distance) if contact_masks[n][2] else mask)
+                    overlap=volume(contact)
                     require(overlap<=EPS,f'assembly path {n} at {distance:.3f} mm: {a}/{b} overlap {overlap:g}')
                     peak=max(peak,overlap)
         report[n]=dict(parent=parent,moving=sorted(mobile),axis=axis.tolist(),samples=steps,

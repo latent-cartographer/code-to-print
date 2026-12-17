@@ -1,4 +1,4 @@
-"""V4.4. Compare actual geometry on the same cut, then verify the complete assembly."""
+"""V4.5. Compare actual geometry on the same cut, then verify the complete assembly."""
 from __future__ import annotations
 
 from dataclasses import replace

@@ -93,7 +93,7 @@ def chart(file,names,old,new,ref,result):
         face=ImageFont.truetype(font,size) if font else ImageFont.load_default(size=size)
         d.text((x,y),cn if font else en,font=face,fill=color,anchor=anchor)
     title(54,40,'分件前后，哪些地方偏离了原始造型？','Visible surface deviation',44)
-    title(1720,55,'CODE TO PRINT   /   4.4','CODE TO PRINT   /   4.4',26,'#536379','rt')
+    title(1720,55,'CODE TO PRINT   /   4.5','CODE TO PRINT   /   4.5',26,'#536379','rt')
     limit=result['threshold_mm']
     title(54,117,f'橙色为后退超过 {limit:.2f} mm 或透空，蓝色为超限前凸或新增轮廓。明亮区域为取样范围。',
           f'Orange = missing or recessed by >{limit:.2f} mm. Cyan = added or protruding.',27,'#455966')

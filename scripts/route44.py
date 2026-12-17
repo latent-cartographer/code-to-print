@@ -140,7 +140,11 @@ def final_assets(root,*,audit_to=None):
     report=dict(design=key or 'master',moving=False,source_sha256=digest(src),physical_fit='pending')
     report['support_polygon']=read(root/'routing.json')['survey']['support_polygon']
     if key:
-        kit=root/key
+        if (root/'delivery/summary.json').exists():
+            kit=root/'delivery/parts'
+            report['delivery']=digest(root/'delivery/summary.json')
+            bind.extend([root/'delivery/summary.json',root/'delivery/geometry.json',root/'delivery/fit.json'])
+        else:kit=root/key
         a=read(kit/'assembly.json')
         require(a['source_sha256']==digest(src),'assembly from another master')
         bind.extend([kit/'assembly.json',*(kit/(k+'.stl') for k in a['parts'])])

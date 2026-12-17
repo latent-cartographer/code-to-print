@@ -35,7 +35,7 @@ def generate_native(root,studio,work):
         dest=Path(temp)
         for i,models in enumerate(groups(root),1):
             key='plate_%02d'%i
-            file=dest/('A1-v4.4-'+key+'.3mf')
+            file=dest/('A1-v4.5-'+key+'.3mf')
             geom=write_project(file,models,settings,version,{},bed)
             evidence=native_slice(file,studio,cfg,work/key,dest/key,prefs['density_g_cm3'])
             require(evidence['source_sha256']==geom['sha256'],'native model changed during slicing')
@@ -55,7 +55,7 @@ def verify_native(root):
     for i,models in enumerate(batches,1):
         key='plate_%02d'%i
         record=plates[key]
-        model=native/('A1-v4.4-'+key+'.3mf')
+        model=native/('A1-v4.5-'+key+'.3mf')
         _,settings,_=load_plate(model)
         require(inspect_native(model,models,settings,{},bed)==record['geometry'],'native geometry changed')
         file=native/key/'slice.json'

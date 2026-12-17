@@ -56,7 +56,7 @@ def _guide(selection):
     headings = " | ".join(METRICS.values())
     weights = " | ".join(f'{selection["weights"][k]*100:g}%' for k in METRICS)
     lines = [
-        "# 接头选型 · V4.4", "",
+        "# 接头选型 · V4.5", "",
         f'**{PROFILES[selection["profile"]]}**　{selection["material"]}　'
         f'喷嘴 Ø{selection["nozzle_mm"]:g} mm　密度 {selection["density_g_cm3"]:g} g/cm³　'
         f'步长 {selection["step_deg"]:g}°', "",
@@ -124,7 +124,7 @@ def _sheet(selection, colors, image, font, page, total):
         line(x, x+.06*score/100, y, color, width)
         label(x+.093, y, f"{score:.1f}", 11, color, bold=selected, right=True)
 
-    label(.033, .945, "CODE TO PRINT    /    SELECTION   4.4", 14, ACCENT, bold=True)
+    label(.033, .945, "CODE TO PRINT    /    SELECTION   4.5", 14, ACCENT, bold=True)
     label(.967, .945, f'{selection["profile"].upper()}     /     {selection["material"]}     /     '
           f'Ø {selection["nozzle_mm"]:g} mm        •        {page+1:02}  OF  {total:02}', 12, SLATE, right=True)
     line(.033, .967, .9, INK, 1.2)

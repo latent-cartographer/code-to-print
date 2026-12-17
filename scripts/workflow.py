@@ -1,4 +1,4 @@
-"""Code-to-Print 4.4. Route explicit tasks and seal a checked, experimental delivery."""
+"""Code-to-Print 4.5. Route explicit tasks and seal a checked, experimental delivery."""
 from __future__ import annotations
 
 import argparse
@@ -19,7 +19,7 @@ from slice_check import read,save,digest,ROOT
 from assembly_geometry import require
 from compare_kits import master_files,candidates,plates,slice_all,summarize
 
-VERSION='4.4.0'
+VERSION='4.5.0'
 GOALS=('appearance','fixed','motion','video')
 SCRIPTS=ROOT/'scripts'
 COMMANDS={'local':'local_mvl.py','intake':'intake.py','master':'master_for_print.py','split':'split_for_print.py','views':'prep_and_split.py',
@@ -39,7 +39,7 @@ def doctor():
     missing=[n for n in required if find_spec(n) is None]
     require(not missing,f'missing dependencies {missing}')
     for name in [*COMMANDS.values(),'feature_contract.py','anatomy2d.py','route44.py','ground.py',
-                 'branches.py','native44.py','branch_repair.py','fidelity.py','morphology.py','adaptive_planner.py','physical_review.py','compare_kits.py','plate_audit.py',
+                 'branches.py','native44.py','delivery45.py','guard45.py','path45.py','path45_scan.py','fit45.py','fit45_tab.py','branch_repair.py','fidelity.py','morphology.py','adaptive_planner.py','physical_review.py','compare_kits.py','plate_audit.py',
                  'render_model_showcase.mjs','synth_showcase_audio.mjs','release_report.py']:
         require((SCRIPTS/name).is_file(),f'missing module {name}')
     for file in ['scripts/native/depth.cpp','scripts/native/overlap.cpp','scripts/film/print/camera.mm',
@@ -48,7 +48,7 @@ def doctor():
                  'scripts/revision_audit.py','scripts/revision_study.py','scripts/revision_print.py',
                  'scripts/revision_report.py','scripts/visible_screen.py','scripts/visible_surface.py',
                  'scripts/revision_motion.py','scripts/revision_geometry.py','scripts/camera_plan.py']:
-        require((ROOT/file).is_file(),f'missing 4.4 workflow asset {file}')
+        require((ROOT/file).is_file(),f'missing 4.5 workflow asset {file}')
     source=hashlib.sha256()
     for p in sorted([ROOT/'ctp',*(p for p in SCRIPTS.rglob('*') if p.is_file()
             and p.suffix in ('.py','.mjs','.cpp','.h','.mm','.metal')),*(ROOT/'templates').glob('*.json'),
@@ -63,6 +63,7 @@ def doctor():
                 image_intake=True,shape_routing=True,feature_review=True,local_mlx=find_spec('mlx') is not None,
                 pose_retention=True,mixed_plate=True,posture=True,revision_identity=True,
                 automatic_seams=bool(shutil.which('clang++') or shutil.which('g++')),
+                adaptive_retention=True,local_support_masks=True,extrusion_regression=True,delivered_assembly=True,
                 joint_local_retry=True,off_grid_test=True,clearance_relief=True,
                 camera_metal=bool(sys.platform=='darwin' and shutil.which('clang++') and shutil.which('ffmpeg')
                                   and shutil.which('ffprobe')),
@@ -174,6 +175,13 @@ def seal(root,strict=False):
             release['native']=verify_native(root)
             release['plates']+=len(release['native'])
             release['sliced']+=len(release['native'])
+    if task.get('delivery_requested') and (task.get('requested')==['auto'] or task.get('revision')):
+        from delivery45 import verify_delivery
+        checked=verify_delivery(root)
+        release['delivery']=checked
+        release['plates']+=len(checked['plates'])
+        release['sliced']+=len(checked['plates'])
+        if checked['status']!='digitally_checked':release['status']='partial'
     save(root/'release.json',release)
     report(root,data,release)
     build(root)
@@ -285,7 +293,8 @@ def execute(a):
         task=read(root/'task.json')
         observed=attach(root,intake,task) if intake else None
         task['slicing_requested']=bool(a.studio)
-        task['workflow']='4.4'
+        task['workflow']='4.5'
+        task['delivery_requested']=bool(auto or revision or (auto_motion and a.studio))
         if intake or a.name:task['title']=a.name or intake.name
         save(root/'task.json',task)
         if a.view_sheet:
@@ -315,7 +324,7 @@ def execute(a):
         if task['stages']['adaptive'] and status['capabilities']['surface_compare']:
             from visible_screen import compare_candidates
             compare_candidates(root)
-        with tempfile.TemporaryDirectory(prefix='ctp44-stage-') as tmp:
+        with tempfile.TemporaryDirectory(prefix='ctp45-stage-') as tmp:
             work=Path(tmp).resolve()
             if auto_motion:
                 from automatic_seams import automatic
@@ -339,6 +348,11 @@ def execute(a):
             if auto and a.studio and not revision:
                 from native44 import generate_native
                 generate_native(root,a.studio.resolve(),work)
+            if task['delivery_requested'] and (auto or revision):
+                from delivery45 import generate as deliver
+                batch=work/'delivery'
+                batch.mkdir()
+                deliver(root,batch,a.studio.resolve() if a.studio and (auto or read(root/'task.json')['revision_sliced']) else None)
         if 'video' in a.goals:render(root)
         if auto or intake:final_assets(root)
         if not intake:seal(root,bool(a.studio))
@@ -395,13 +409,17 @@ def cli():
             from release_report import validate_index
             inventory=verify(root)
             validate_index(root)
-            if (root/'task.json').is_file() and read(root/'task.json').get('workflow')=='4.4':
+            if (root/'task.json').is_file() and read(root/'task.json').get('workflow') in ('4.4','4.5'):
                 from route44 import validated
                 release=read(root/'release.json')
                 require(release['workflow']==validated(root,deep=a.deep),'workflow evidence changed')
                 if 'native' in release:
                     from native44 import verify_native
                     require(release['native']==verify_native(root),'native slice evidence changed')
+            task=read(root/'task.json')
+            if task.get('workflow')=='4.5' and task.get('delivery_requested') and (task.get('requested')==['auto'] or task.get('revision')):
+                from delivery45 import verify_delivery
+                require(verify_delivery(root,deep=a.deep)==read(root/'release.json').get('delivery'),'missing or different manufacturing evidence')
             if (root/'visible-screen.json').is_file():
                 from visible_screen import verify_candidates
                 require(verify_candidates(root)==read(root/'release.json')['surface_review'],'surface report changed')

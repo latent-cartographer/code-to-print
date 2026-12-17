@@ -64,7 +64,7 @@ def audit_film(d,deep=False):
         file=folder/v['file']
         length=660 if key=='showcase' else 1440
         cuts=list(PRODUCT_CUTS[:-1]) if length==660 else [*CAMERA_CUTS[:-1],*[780+x for x in PRODUCT_CUTS[:-1]]]
-        prefix='A1-v4.2-' if read(d.parent/'task.json')['version']=='4.2.0' else ('A1-v4.3-' if read(d.parent/'task.json')['version'].startswith('4.3.') else 'A1-v4.4-')
+        prefix='A1-v4.2-' if read(d.parent/'task.json')['version']=='4.2.0' else ('A1-v4.3-' if read(d.parent/'task.json')['version'].startswith('4.3.') else ('A1-v4.4-' if read(d.parent/'task.json')['version'].startswith('4.4.') else 'A1-v4.5-'))
         require(v['file']==prefix+key+'.mp4' and digest(file)==v['sha256'] and
                 digest(file.with_suffix('.jpg'))==v['sample_sheet_sha256'] and v['render_match']
                 and v['decoded_frames']==length and v['all_pts_valid'] and v['cut_frames']==cuts
