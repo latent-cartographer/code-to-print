@@ -183,13 +183,13 @@ def _guide(folder, report):
              "逐层检查开口、悬空面、孔槽和支撑可移除性。记录实际耗材、喷嘴、层高、方向及清理情况。",
              "平面贴床值取三顶点距床都小于 0.001 mm 的面片，实际首层查看切片器。", ""]
     if report.get('combined'):
-        lines += ["本次与通用试片同盘。按 [A1 试配盘](../../plates/A1-v4.5-samples.3mf) 的对象名查找。", ""]
+        lines += ["本次与通用试片同盘。按 [A1 试配盘](../../plates/A1-v4.6-samples.3mf) 的对象名查找。", ""]
     for i, pair in enumerate(report["pairs"], 1):
         lines += [f'## {i} · {pair["child"]} · {LABELS[pair["type"]]}', "",
                   "| 文件 | 试件 | 取自 | +Z 夹角 | 原件→试件参考高 mm | 平面贴床 mm² |",
                   "|---|---|---|---|---|---|"]
         for key, part in pair["parts"].items():
-            file = 'A1-v4.5-samples.3mf' if report.get('combined') else f'plate_{part["plate"]:02d}.3mf'
+            file = 'A1-v4.6-samples.3mf' if report.get('combined') else f'plate_{part["plate"]:02d}.3mf'
             lines.append(f'| {file} | {key}（{part["role"]}） | {part["original_part"]} '
                          f'| {part["angle_from_up_deg"]:g}° | {part["original_reference_z_mm"]:.2f} → '
                          f'{part["sample_reference_z_mm"]:.2f} | {part["bed_contact_mm2"]:.2f} |')

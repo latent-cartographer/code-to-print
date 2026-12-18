@@ -11,6 +11,7 @@ from compare_kits import master_files
 from revision_print import base_only
 from route44 import selected
 from guard45 import match_parts,restored,seam_guard,base_guard,motion_guard
+from standing46 import delivered_standing, standing_issues
 from fit45 import optimize
 from path45 import paint,audit
 
@@ -55,7 +56,7 @@ def selection(root):
     return key,rig,items,pose
 
 
-def cohort(root,rig,models,fit,pose,prefs):
+def cohort(root,rig,models,fit,pose,prefs,*,v46=False):
     key,_,selected_meshes,_=selection(root)
     intended=restored(selected_meshes,rig)
     scene=restored(models,rig)
@@ -63,10 +64,14 @@ def cohort(root,rig,models,fit,pose,prefs):
     if key=='revision/parts':
         design=read(root/'revision/profile.json')['design']
         original=read_scene(root/'kits'/design)
+    task=read(root/'task.json')
+    current=v46 or task.get('workflow')=='4.6'
     results=dict(seams=seam_guard(intended,scene,rig,prefs['nozzle_mm'],original),
-                 base=base_guard(root,scene,models.get('base')))
-    print('[4.5] checking entry, mixed pairs and pose regression',flush=True)
-    results.update(motion_guard(root,rig,models,fit,pose,prefs))
+                 base=base_guard(root,scene,models.get('base'),v46=current))
+    print('[delivery] checking entry, mixed pairs and pose regression',flush=True)
+    results.update(motion_guard(root,rig,models,fit,pose,prefs,v46=current))
+    if current:
+        results['standing']=delivered_standing(rig,models,pose,task['stance'])
     return results
 
 
@@ -99,11 +104,13 @@ def export(root,dest,work,studio,models,rig,fit,layers,prefs,*,role='fit'):
     bed=rig['build_volume_mm']
     settings,version=work_settings(root)
     plates={}
+    workflow_version='4.6' if role=='reprint' else read(root/'task.json').get('workflow','4.5')
+    require(workflow_version in ('4.5','4.6'),'unsupported delivery workflow')
     for i,group in enumerate(grouped(models,bed),1):
         key=f'plate_{i:02d}'
-        project=dest/f'A1-v4.5-{role}-{i:02d}.3mf'
+        project=dest/f'A1-v{workflow_version}-{role}-{i:02d}.3mf'
         overrides={k:v for k,v in layers.items() if k in group}
-        print('[4.5]',project.name,list(group),flush=True)
+        print('[delivery]',project.name,list(group),flush=True)
         ap.write_project(project,group,settings,version,overrides,bed)
         painted=paint(project,rig,group,fit)
         check=ap.inspect_native(project,group,settings,overrides,bed)
@@ -122,7 +129,7 @@ def export(root,dest,work,studio,models,rig,fit,layers,prefs,*,role='fit'):
         plates[key]=dict(**check,overrides=overrides,grams=ev['grams'],seconds=ev['seconds'],
             flags=painted['flags']+path['flags'],paths=path['status'],gcode=path['gcode_sha256'],
             evidence={n:digest(folder/n)for n in ('slice.json','paths.json','paint.json','slice-evidence.zip')})
-        print('[4.5]',key,path['status'],ev['grams'],ev['seconds'],plates[key]['flags'],flush=True)
+        print('[delivery]',key,path['status'],ev['grams'],ev['seconds'],plates[key]['flags'],flush=True)
     return plates
 
 
@@ -189,6 +196,10 @@ def reviews(task,fit,mechanics,plates):
     issues=list(fit['review'])
     if not plates:issues.append('no local slice, extrusion checks not performed')
     if mechanics.get('review'):issues.append(mechanics['review'])
+    if task.get('workflow')=='4.6' or 'standing' in mechanics:
+        screen=mechanics.get('standing')
+        require(screen and screen['stance']==task['stance'],'missing or mismatched standing evidence')
+        issues.extend(standing_issues(screen))
     for k,r in plates.items():
         issues.extend(k+': '+str(f) for f in r['flags'])
         if r['paths']=='review' and not r['flags']:issues.append(k+': local path review')
@@ -209,7 +220,7 @@ def generate(root,work,studio):
     base=base_only(root)
     require(not models.keys()&base.keys(),'reserved base name')
     models.update(base)
-    print('[4.5] changed',fit['changed'],'review',fit['review'],flush=True)
+    print('[delivery] changed',fit['changed'],'review',fit['review'],flush=True)
     save(dest/'fit.json',fit)
     assembly=read(root/key/'assembly.json')
     for n,m in models.items():
@@ -234,7 +245,7 @@ def generate(root,work,studio):
     results=cohort(root,rig,actual,fit,pose,prefs)
     save(dest/'geometry.json',results)
     issues=reviews(task,fit,results,plates)
-    summary=dict(schema=1,source=key,source_sha256=task['source_sha256'],rig_sha256=digest(root/key/'assembly.json'),
+    summary=dict(schema=2 if task.get('workflow')=='4.6' else 1,source=key,source_sha256=task['source_sha256'],rig_sha256=digest(root/key/'assembly.json'),
         assembly_sha256=digest(parts/'assembly.json'),fit_sha256=digest(dest/'fit.json'),
         geometry_sha256=digest(dest/'geometry.json'),physical_tested=False,layer_overrides=layers,
         files={k:digest(parts/(k+'.stl')) for k in models},plates=plates,
@@ -251,6 +262,8 @@ def verify_delivery(root,deep=False):
     layers=layers_for(rig,task,prefs)
     fit=read(dest/'fit.json')
     results=read(dest/'geometry.json')
+    current=task.get('workflow')=='4.6'
+    require(summary.get('schema')==(2 if current else 1),'wrong delivery schema')
     require(summary['source']==key and summary['source_sha256']==task['source_sha256']
             and summary['rig_sha256']==digest(root/key/'assembly.json')
             and summary['assembly_sha256']==digest(dest/'parts/assembly.json')
@@ -267,6 +280,19 @@ def verify_delivery(root,deep=False):
             row['sha256']==summary['files'][n] for n,row in binding['parts'].items()),'changed assembly frame')
     actual=readback(dest,summary['plates']) if summary['plates'] else models
     match_parts(models,actual)
+    if current:
+        from motion46 import verify_motion_evidence
+        verify_motion_evidence(results,rig,pose)
+        require(results.get('physical_verified') is False,'unexpected physical evidence')
+        require(bool(summary['plates']) == bool(task['slicing_requested']), 'missing or unexpected delivery plates')
+        require(results.get('standing')==delivered_standing(rig,actual,pose,task['stance']),
+                'standing evidence does not match delivered parts')
+        if pose:
+            require(read(dest/'parts/motion_report.json')==dict(pose=pose),'different delivered pose')
+        if (root/'routing.json').exists():
+            final=read(root/'final/assembly-review.json')
+            require(final['delivery']==digest(dest/'summary.json') and final['standing']==results['standing'],
+                    'final and delivered standing evidence differ')
     if summary['plates']:verify_plates(root,dest,summary['plates'],models,rig,fit,layers,prefs,deep)
     if deep:
         projected_meshes,recomputed=projected(rig,raw,prefs)

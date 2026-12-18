@@ -1,8 +1,17 @@
-# Code-to-Print V4.5.0
+# Code-to-Print V4.6.0
 
 [4.3 自动重切](references/workflow43.md) · [旧项目复核](references/workflow42.md) · [基础操作](references/workflow41.md) · [使用说明](SKILL.md) · [关节实测](references/holding_v41.md)
 
-从本地模型生成可核验的打印候选、关节方案、切片证据与可选展示视频。本版从 4.4.0 独立升级，保留旧目录和历史项目。
+从本地模型生成可核验的打印候选、关节方案、切片证据与可选展示视频。本版从 4.5.0 独立升级。活动关节的机械参数、材料与切片预设沿用上版。
+
+## 4.6 最终装配与验证
+
+[最终验收指南](references/workflow46.md) · [持姿记录与回填](references/holding_v46.md)
+
+- 对最终件分别核对中立与目标姿态。独立站立存疑时标记待复核。脚槽装入检查单列。
+- 根据运动跨度加密轨迹采样，统计首碰零件，并在可行时提供复测过的单关节避让示例。示例不计入原通过数。
+- 用最终工程、销组、实际工艺、负载和协议区分实测记录。新补打检查旧盘床面和部件工艺，保留站立风险提示。
+- 完成数字检查后仍需实打。打印候选始终保留 `production_ready=false`。
 
 ## 4.5 新增制造检查
 
@@ -96,7 +105,7 @@ code-to-print/
 ## 安装与环境初始化 / Installation
 
 ```bash
-# 在 V4.5 源码根目录执行
+# 在 V4.6 源码根目录执行
 uv sync --frozen --python 3.11
 npm ci --omit=dev
 ./ctp doctor

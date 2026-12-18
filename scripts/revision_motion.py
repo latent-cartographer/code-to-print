@@ -345,10 +345,12 @@ def retained(angles,groups,reference,blocked,marks):
                                lost=int(loss[g].sum()))for n,g in groups.items()})
 
 
-def test_grid(screen,angles,groups,base_blocked=None,*,complete=False):
+def test_grid(screen,angles,groups,base_blocked=None,*,complete=False,first_hits=None):
     T=matrices(screen.data,angles)
     eligible=None if base_blocked is None or complete else ~base_blocked
     bad,marks,stats=screen.evaluate(T,eligible)
+    if first_hits is not None:
+        first_hits.update({i:tuple(rows[0]['pair']) for i,rows in marks.items()})
     # Control sample of negative surface tests with full solid intersections.
     ids=np.flatnonzero(~bad if eligible is None else (eligible&~bad))
     check=np.zeros(len(bad),bool)

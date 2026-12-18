@@ -15,6 +15,31 @@ SOCKET_EPS = 1e-4  # mm³, a numerical volume threshold, not a fit tolerance
 POSITION_EPS = 1e-4  # mm, allows for single-precision STL coordinates
 
 
+def readback_floor(mesh, nominal):
+    """Match a horizontal seat at exactly the STL representation of its design Z.
+
+    Even one float32 round-off step over a wide sole can exceed SOCKET_EPS.
+    Do not snap to a nearby layer, lower the foot, or relax the collision test.
+    """
+    rounded = float(np.float32(nominal))
+    if rounded == nominal:
+        return nominal
+    z = mesh.triangles[:, :, 2]
+    up = mesh.face_normals[:, 2] > 0
+    # A1 stores centred coordinates with 13 significant digits. Undoing that
+    # translation can move a planar face by ~1e-13 mm. Match one *actual* plane,
+    # within the serialization error and strictly below the next float32 step.
+    tol = min(1e-10, abs(rounded - nominal) / 4)
+    planes = z[up & (np.ptp(z, axis=1) == 0), 0]
+    for target in (nominal, rounded):
+        matches = np.unique(planes[np.abs(planes - target) <= tol])
+        if len(matches) == 1:
+            return float(matches[0])
+        if len(matches) > 1:
+            return nominal
+    return nominal
+
+
 def clipped_feet(figure, depth):
     # Anything higher cannot intersect the base, even in the seated position.
     result = figure.trim_by_plane([0, 0, -1], -(depth + .5))

@@ -96,9 +96,11 @@ def guides(root):
     delta=cur['reuse']
     g=cur['grid']
     labels=[x['label'] for group in ('ball_joints','swivels') for x in cfg.get(group,{}).values() if x.get('label')]
-    lines=['# Code-to-Print 4.5 ｜ 分件、切片与试装','',
+    lines=['# Code-to-Print 4.6 ｜ 分件、切片与试装','',
            f'来源为 {cfg["design"]} 方案。{"接头组合为"+" / ".join(labels)+"。" if labels else ""}'
            '从未切母模重新分件，未加领圈或外罩。实物持姿、装配手感和耐久性均待测。','']
+    if (root/'delivery/summary.json').is_file():
+        lines+=['**对照盘**　以下设置与实测表只对应重切中间件。最终零件和复用判断请以[交付清单](../delivery/summary.json)为准。','']
     lines+=automatic_notes(d,cfg,cur,search)+['']
     if (root/'automatic.json').is_file():
         lines+=['[自动选型记录](../automatic.json) · [本次生成的参数](profile.json)','']
@@ -193,24 +195,28 @@ def section(root,link):
     d=root/'revision'
     cfg,c,search,w,rows,stages=overview(d)
     g=w['grid']
-    out=['<h2 id="revision">本次选用的分件方案</h2>',
+    comparison=(root/'delivery/summary.json').is_file()
+    heading='重切设计对照' if comparison else '本次选用的分件方案'
+    out=[f'<h2 id="revision">{heading}</h2>',
          '<div class=links>'+link('revision/README.md','打印配置与试装说明')+link('revision/identity.json','文件与装配清单')+
          link('revision/changes.json','零件差异')+link('revision/candidates.json','候选与淘汰详情')+'</div>']
     if (root/'automatic.json').is_file():
         out+=['<div class=links>'+link('automatic.json','自动选型')+link('revision/profile.json','本次生成的参数')+
               link('revision/recovered.json','冲突复检')+link('revision/clearance.json','外侧距离')+'</div>']
-        if stages:
+        if comparison:
+            out+=['<p>此处为接头优化前的候选盘。请在顶部查看最终交付。</p>']
+        elif stages:
             out+=['<p>首次打印整套人物请选择 '+link('revision/plates/'+stages['full']['file'],'整套人物工程')+
                   '。本次未校验旧盘，不建议混装旧件。</p>']
         else:
             out+=['<p>此包只做几何检查。选用的单件 STL 位于 revision/parts，尚未完成选用件的原生切片。</p>']
     out+=['<p>'+escape(line)+'</p>' for line in automatic_notes(d,cfg,w,search)]
     out+=['<a href="revision/appearance.png"><img src="revision/appearance.png" alt="按实际装配位置对照原位与动作"></a>']
-    if 'reprint' in stages:
+    if not comparison and 'reprint' in stages:
         delta=w['reuse']
         out+=['<p><b>已打过匹配的旧整盘</b>　补打 '+escape(names(delta['reprint']))+'。复用 '+escape(names(delta['reuse']))+'。'
               '请核对'+link('revision/prior.json','旧项目指纹')+'。首次打印选整套，底座单独选。</p>']
-    if (d/'previous-reprint.json').is_file() and read(d/'previous-reprint.json')['compatible']:
+    if not comparison and (d/'previous-reprint.json').is_file() and read(d/'previous-reprint.json')['compatible']:
         out+=['<p>已打印过'+link('revision/previous-reprint.json','上次匹配的补打盘')+'且实物完好，可继续使用。'
               +link('revision/posture-previous.csv','下载对应的旧盘持姿表')+'</p>']
     if stages:
@@ -242,7 +248,7 @@ def section(root,link):
     if (d/'film/qa.json').is_file():
         out+=['<h2>打印与成品预演</h2><p>喷嘴特写对应实际切片路径。成品采用同一装配。影片为数字模拟。</p><div class=tiles>']
         for k in ('full','reprint','showcase'):
-            f='revision/film/A1-v4.5-'+k
+            f='revision/film/A1-v4.6-'+k
             if (root/(f+'.mp4')).is_file():
                 out+=['<article><h3>'+link(f+'.mp4',JOB.get(k,'成品展示')+' ↗')+'</h3><a href="'+f+
                       '.jpg"><img loading=lazy src="'+f+'.jpg" alt="成片抽帧"></a></article>']

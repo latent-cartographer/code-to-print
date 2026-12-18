@@ -46,7 +46,7 @@ import trimesh
 
 from assembly_geometry import require
 from master_spec import resolve, STYLES
-from master_qc import resolve_deck_voids, check_artifact, clear_sockets, clipped_feet, floor_check, layout, sweep
+from master_qc import readback_floor, resolve_deck_voids, check_artifact, clear_sockets, clipped_feet, floor_check, layout, sweep
 
 SKILL_ROOT = Path(__file__).resolve().parent.parent
 TEMPLATES_DIR = SKILL_ROOT / "templates"
@@ -806,6 +806,8 @@ def export_deliverables(
             depth, floor = socket_record["depth_mm"], socket_record["floor_z_mm"]
             feet = clipped_feet(trimesh_to_manifold(actual_fig), depth)
             seat = trimesh_to_manifold(actual_base)
+            floor = readback_floor(actual_base, floor)
+            socket_record["readback_floor_z_mm"] = floor
             socket_record["readback"] = sweep(feet, seat, floor, depth)
             require(not socket_record["readback"]["hits"], "socket blocked after export")
             socket_record["readback_missing_floor_mm3"] = floor_check(

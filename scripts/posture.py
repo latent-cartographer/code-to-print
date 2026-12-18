@@ -11,7 +11,7 @@ from pathlib import Path
 import sys
 
 from assembly_geometry import keys,number,positive,require
-from revision_core import identity,read,save
+from revision_core import digest,identity,read
 
 DEFAULT=dict(cycles=30,delay_s=60,long_hours=8,drift_limit_deg=5)
 FIELDS=['kit','joint','fingerprint','target_nmm','material_lot','postprocess','sample_id',
@@ -28,6 +28,68 @@ def validate_protocol(p):
     for k in ('delay_s','long_hours','drift_limit_deg'):
         positive(p[k],k)
     require(p['long_hours']*3600>p['delay_s'] and p['drift_limit_deg']<90,'invalid drift test')
+
+
+def _delivery_contexts(root):
+    """The final load is taken from the read-back parts, never the revision or a candidate."""
+    dest=root/'delivery'
+    if not (dest/'summary.json').is_file():return {}
+    summary=read(dest/'summary.json')
+    task=read(root/'task.json')
+    schema={'4.5':1,'4.6':2}.get(task.get('workflow'))
+    require(schema and summary['schema']==schema and task['source_sha256']==summary['source_sha256'],
+            'posture delivery does not match the task')
+    if not summary['plates']:return {}
+    require(summary['geometry_sha256']==digest(dest/'geometry.json') and
+            summary['fit_sha256']==digest(dest/'fit.json') and
+            summary['assembly_sha256']==digest(dest/'parts/assembly.json'),'stale delivery geometry')
+    geometry=read(dest/'geometry.json')
+    target=geometry.get('target',{})
+    loads=target.get('load',{})
+    if not loads:return {}  # rigid assemblies and unsupported hinges
+    prefs=read(root/'master/preferences.json')
+    protocol=(task.get('revision') or {}).get('pose_test',DEFAULT)
+    validate_protocol(protocol)
+    plates={}
+    for k,r in summary['plates'].items():
+        require(Path(k).name==k and k.startswith('plate_'),'invalid delivery plate')
+        path=dest/k/'slice.json'
+        sliced=read(path)
+        require(digest(path)==r['evidence']['slice.json'] and sliced['status']=='sliced' and
+                sliced['source_sha256']==r['sha256'] and sliced['toolpath_sha256']==r['gcode'] and
+                sliced['preset_sha256']==prefs['process']['profile_sha256'],'stale delivery slice')
+        plates[k]=dict(file=r['file'],project_sha256=r['sha256'],toolpath_sha256=r['gcode'],
+                       print_settings=r['settings_sha256'],slice_sha256=r['evidence']['slice.json'],
+                       part_heights_mm={n:p['layer_mm'] for n,p in r['parts'].items()})
+    files=summary['files']
+    printed=[n for r in summary['plates'].values() for n in r['parts']]
+    require(sorted(printed)==sorted(files),'incomplete delivery plates')
+    common=dict(summary_sha256=digest(dest/'summary.json'),source_sha256=summary['source_sha256'],
+                assembly_sha256=summary['assembly_sha256'],fit_sha256=summary['fit_sha256'],
+                geometry=files,plates=plates,material=prefs['material'],process=prefs['process'],
+                nozzle_mm=prefs['nozzle_mm'],density_g_cm3=prefs['density_g_cm3'],
+                angles_deg=target['angles_deg'],delivery_status=summary['status'])
+    groups=read(dest/'fit.json')['pin_groups']
+    require((not groups or ('A' in groups and groups['A'])) and
+            set(groups or {'A'})==set(geometry['static']),'incomplete delivery pin groups')
+    result={}
+    for group,pins in (groups or {'A':{}}).items():
+        require(group in ('A','B','C') and group in geometry['static'] and
+                pins.keys()==groups.get('A',{}).keys() and
+                all(v==(n if group=='A' else n+'__'+group) and v in files for n,v in pins.items()),
+                'incomplete or mixed delivery pin group')
+        kit='delivery-'+group if groups else 'delivery'
+        proof=dict(common,pin_group=group if groups else None,pins=pins)
+        for n,load in loads.items():
+            require(load['status']=='pending' and load['measured_nmm'] is None and
+                    number(load['required_nmm'],'delivery torque')>=0 and n in load['children'] and
+                    set(load['children'])<=files.keys(),'invalid delivery load')
+            # A substitute in the moving subtree changes mass / lever. Do not lend it A's load.
+            if group!='A' and pins.keys() & set(load['children']):continue
+            result[kit,n]=dict(scope='delivery',target=load['required_nmm'],protocol=protocol,
+                               load=load,process=proof,
+                               fingerprint=identity(['delivery-posture/1',kit,n,load,proof,protocol]))
+    return result
 
 
 def contexts(root):
@@ -54,7 +116,9 @@ def contexts(root):
             for n,r in h['joints'].items():
                 result['revision-previous',n]=dict(fingerprint=identity([n,r,old,h['protocol']]),
                     target=r['required_nmm'],protocol=h['protocol'],process=old)
-    return result
+    delivery=_delivery_contexts(root)
+    require(not result.keys() & delivery.keys(),'ambiguous delivery posture identity')
+    return result | delivery
 
 
 def empty_rows(ctx):
@@ -159,18 +223,49 @@ def evaluate_csv(ctx,text):
         ident=(*key,row['sample_id'])
         require(ident not in seen,'duplicate sample id')
         seen.add(ident)
-        records.append(evaluate_one(row,ctx[key]))
+        context=ctx[key]
+        rec=evaluate_one(row,context)
+        if context.get('scope')=='delivery':
+            proof=context['process']
+            rec['delivery']=dict(summary_sha256=proof['summary_sha256'],status=proof['delivery_status'],
+                                 pin_group=proof['pin_group'],protocol=context['protocol'])
+        records.append(rec)
     require(records,'empty posture log')
     missing=[list(k)for k in ctx if not any(t[:2]==k for t in seen)]
     return dict(observations=records,missing_joints=missing,production_ready=False,
                 note='Observations only. Missing tests and modified specimens cannot release the original assembly.')
 
 
+def _delivery_only(ctx):
+    return {k:v for k,v in ctx.items() if v.get('scope')=='delivery'}
+
+
+def _templates(root,ctx):
+    for folder,rows in ((root,ctx),(root/'delivery',_delivery_only(ctx))):
+        evidence=[dict(kit=k,joint=n,**v) for (k,n),v in rows.items()]
+        yield folder/'posture.csv',csv_text(rows).encode('utf-8-sig') if rows else None
+        yield folder/'posture-context.json',(
+            (json.dumps(evidence,indent=2,ensure_ascii=False,allow_nan=False)+'\n').encode() if rows else None)
+
+
 def prepare(root):
+    require(not (root/'manifest.json').exists(),'sealed package: write observations outside the kit')
+    for path,data in _templates(root,contexts(root)):
+        if data is not None:path.write_bytes(data)
+
+
+def verify_templates(root):
+    """Reconstruct blank forms even if the package inventory has been rebuilt."""
+    if not (root/'task.json').exists() or read(root/'task.json').get('workflow')!='4.6':return
     ctx=contexts(root)
-    if ctx:
-        (root/'posture.csv').write_text(csv_text(ctx),encoding='utf-8-sig')
-        save(root/'posture-context.json',[dict(kit=k,joint=n,**v)for (k,n),v in ctx.items()])
+    templates=dict(_templates(root,ctx))
+    for folder in (root,root/'delivery'):
+        for path in folder.glob('posture*'):
+            require(path in templates,f'unexpected posture template: {path.relative_to(root)}')
+    for path,data in templates.items():
+        valid=not path.exists() if data is None else path.is_file() and path.read_bytes()==data
+        require(valid,f'stale or unexpected posture template: {path.relative_to(root)}')
+    return ctx
 
 
 def main():
@@ -180,11 +275,20 @@ def main():
     mode=parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--init',action='store_true')
     mode.add_argument('--csv',type=Path)
+    parser.add_argument('--delivery',action='store_true',help='only final sliced assemblies, excluding candidates')
     parser.add_argument('--out',type=Path,required=True)
     args=parser.parse_args()
     root=args.root.resolve()
     verify(root)
-    ctx=contexts(root)
+    ctx=verify_templates(root)
+    if (root/'delivery/summary.json').is_file():
+        from delivery45 import verify_delivery
+        require(verify_delivery(root)==read(root/'release.json').get('delivery'),
+                'posture requires the released manufacturing job')
+    if ctx is None:ctx=contexts(root)
+    if args.delivery:
+        ctx=_delivery_only(ctx)
+        require(ctx,'no sliced delivery with supported joint loads')
     require(ctx,'no movable joints')
     out=args.out.resolve()
     require(not out.is_relative_to(root) and not out.exists(),'choose a new file outside the sealed kit')

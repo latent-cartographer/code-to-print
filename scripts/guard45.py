@@ -6,7 +6,7 @@ import numpy as np
 from assembly_geometry import EPS, require, volume, frame, Solid
 from revision_core import to_solid, joints, local_frame, identity, validate_mesh, read, digest
 from revision_motion import Screen, entry_paths, pose_evidence, test_grid, deviation
-from master_qc import clipped_feet, sweep, floor_check
+from master_qc import clipped_feet, sweep, floor_check, readback_floor
 
 
 def restored(items, rig):
@@ -101,11 +101,13 @@ def seam_guard(original,final,rig,nozzle,previous=None):
     return records
 
 
-def base_guard(root,scene,base):
+def base_guard(root,scene,base,*,v46=False):
     if base is None:return dict(status='not_applicable')
     cfg=read(root/'master/effective_spec.json')['display_base']
     depth=cfg['foot_socket_depth_mm']
     floor=cfg['height_mm']-depth
+    if v46 or read(root/'task.json').get('workflow')=='4.6':
+        floor=readback_floor(base,floor)
     deck=to_solid(base)
     paths={}
     for n,m in scene.items():
@@ -193,7 +195,7 @@ def rest_checks(solids,data,masks,compliant=()):
     return rows
 
 
-def motion_guard(root,rig,models,fit,pose,prefs):
+def motion_guard(root,rig,models,fit,pose,prefs,*,v46=False):
     scene=restored(models,rig)
     masks=spring_masks(rig,fit)
     solids={n:to_solid(m) for n,m in scene.items()}
@@ -205,16 +207,35 @@ def motion_guard(root,rig,models,fit,pose,prefs):
             parts[n]=to_solid(models[v].copy().apply_transform(np.linalg.inv(rig['parts'][n]['model_to_stl'])))
         static[key]=rest_checks(parts,rig,masks,pins if key=='C' else ())
     report=dict(static=static,physical_verified=False)
+    if v46:
+        from motion46 import diagnose, no_path, trajectory
+        report['trajectory']=no_path('no movable joint')
     if not rig['cuts']:return report
     if any(j['type']=='hinge' for c in rig['cuts'] for j in c['joints']):
         report['review']='hardware envelope requires separate analysis'
+        if v46:report['trajectory']=no_path(report['review'],review=True)
         return report
     s=Screen(scene,rig)
     report['entry']=entry_paths(s,contact_masks=masks)
     if not joints(rig):return report
+    if v46 and not pose.get('angles_deg'):
+        report['review']='missing target angles'
+        report['trajectory']=no_path(report['review'],review=True)
+        return report
     target=pose['angles_deg']
     check=pose_evidence(s,target,1.,prefs)
     report['target']=dict(samples=check['samples'],angles_deg=target,checks=check['checks'],load=check['load'])
+    if v46:
+        path=trajectory(s,target,prefs['nozzle_mm'])
+        report['trajectory']=path
+        if path['status']=='review':report['review']=path['reason']
+
+    def audit_grid(angles,groups,baseline):
+        hits={} if v46 else None
+        bad,rec=test_grid(s,angles,groups,baseline,complete=True,first_hits=hits)
+        if v46:rec.update(diagnose(s,angles,groups,bad,hits,prefs['nozzle_mm']))
+        return bad,rec
+
     report['motion']={}
     cfg=read(root/'task.json').get('revision')
     if cfg:
@@ -223,7 +244,7 @@ def motion_guard(root,rig,models,fit,pose,prefs):
             with np.load(suite.path,allow_pickle=False) as archive:
                 baseline=archive['chosen_blocked']
                 require(all(np.array_equal(a,archive[k]) for k,a in suite.angles.items()),'pose angles changed')
-            bad,rec=test_grid(s,suite.angles,suite.groups,baseline,complete=True)
+            bad,rec=audit_grid(suite.angles,suite.groups,baseline)
             require(rec['lost']==0,'pre-fit motion lost after optimization')
             rec['baseline_sha256']=digest(suite.path)
             rec['mask_sha256']=identity(bad.tolist())
@@ -236,7 +257,7 @@ def motion_guard(root,rig,models,fit,pose,prefs):
                                   if c['joints'][0]['type']=='ball'],tilt_deg=[20]))
         baseline=Screen(read_scene(root/selected(root),rig),rig)
         pre,_=test_grid(baseline,angles,groups)
-        _,rec=test_grid(s,angles,groups,pre,complete=True)
+        _,rec=audit_grid(angles,groups,pre)
         require(rec['lost']==0 and rec['retained']>0,'pose regression on selected assembly')
         report['motion']['challenge']=rec
     return report
