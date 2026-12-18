@@ -92,6 +92,22 @@ class StandingGate(unittest.TestCase):
         with self.assertRaises(ValueError):reviews(self.task,dict(review=[]),{},self.ok)
         self.assertEqual(reviews({'workflow':'4.5'},dict(review=[]),{},self.ok),[])
 
+    def test_unclassified_shape_blocked_with_successful_slicing(self):
+        from morphology import policy
+        from route44 import independent
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            route=policy({'family':'unclassified'})
+            task=dict(self.task,requested=['auto'],goals=route['goals'],stance=route['stance'],
+                      stages=dict(uncut=False,fixed=False,adaptive=False))
+            independent(root,task,route,True)
+            s=self.screen(stance=task['stance'])
+            self.assertEqual(standing_issues(s),[])
+            issues=reviews(task,dict(review=[]),dict(standing=s),self.ok)
+            self.assertEqual(issues,['motion: '+route['reason']])
+            self.assertIn('支撑方式待复核',standing_html(s,True,uncertain=True))
+            self.assertEqual(task['goal_status']['fixed']['state'],'review')
+
     def test_stage_is_partial_and_never_approves_physical_tests(self):
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder)

@@ -12,7 +12,10 @@ def part(n):
     return escape(PARTS.get(n, n))
 
 
-def standing_html(s, base_passed):
+def standing_html(s, base_passed, *, uncertain=False):
+    if uncertain:
+        return ('<h3>支撑方式待复核</h3><p>无法可靠确定肢体或接地方式，'
+                '保留完整外形。请确认支撑面和实际摆放方式。</p>')
     title = f'<h3>独立站立 · {STANCES[s["stance"]]}</h3>'
     if s['stance'] in ('stand', 'handheld'):
         return title + '<p>此用途不要求独立站立。支架承载或手持稳定性需另行验证。</p>'

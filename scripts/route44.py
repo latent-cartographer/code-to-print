@@ -229,6 +229,9 @@ def validated(root,*,deep=False,observation=None):
                                     'reassembled projection differs: '+saved.name)
         if task.get('requested')==['auto']:
             decision=info['decision']
+            if task.get('workflow')=='4.6' and decision['review']:
+                require(all(task['goal_status'].get(k)==dict(state='review',reason=decision['reason'])
+                            for k in ('fixed','motion')), 'unconfirmed anatomy must retain its review')
             require(task['goals']==decision['goals'] and task['stance']==decision['stance'] and
                     task['input_names']==[task['input']] and task.get('inferred')==experiments(decision)
                     and not any(task.get(k) for k in ('pose','recipe','prior_sha256','historical_views_sha256')),

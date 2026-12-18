@@ -62,6 +62,14 @@ def trajectory(screen, target, nozzle_mm):
     pitch = positive(nozzle_mm, 'nozzle_mm')
     base = required_path(screen.data, target, 1.)
     intervals = len(next(iter(base.values())))-1
+    # Both the endpoint travel bound and the denser replay assume a straight
+    # joint-space segment from rest. Fail closed if the planner gains waypoints.
+    for joint, angles in base.items():
+        end = [target.get(joint, {}).get(axis, 0.) for axis in 'XYZ']
+        expected = np.linspace(np.zeros(3), end, intervals+1)
+        require(angles.shape == expected.shape and
+                np.allclose(angles, expected, rtol=0., atol=1e-12),
+                'nonlinear joint path needs segment-wise verification')
     span = max(abs(v) for arr in base.values() for v in arr[-1])
     if span == 0:
         return no_path('zero rotation')
@@ -71,6 +79,8 @@ def trajectory(screen, target, nozzle_mm):
     require(factor >= 2, 'insufficient path refinement budget')
     steps = factor*intervals
     commands = {n: np.linspace(arr[0], arr[-1], steps+1) for n, arr in base.items()}
+    for joint, anchors in base.items():
+        commands[joint][::factor] = anchors
     poses = matrices(screen.data, commands, euler=True)
     bad, marks, checks = screen.evaluate(poses, exact=True)
     hit = None

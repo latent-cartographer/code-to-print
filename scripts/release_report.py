@@ -59,7 +59,8 @@ def report(root,data,release):
         geometry=read(root/'delivery/geometry.json')
         if 'standing' in geometry:
             from report46 import standing_html,motion_html
-            emit(standing_html(geometry['standing'],geometry['base']['status']=='passed'))
+            uncertain=task.get('requested')==['auto'] and read(root/'routing.json')['decision']['review']
+            emit(standing_html(geometry['standing'],geometry['base']['status']=='passed',uncertain=uncertain))
             emit(motion_html(geometry))
         if (root/'delivery/posture.csv').is_file():
             emit('<div class=links>'+link('delivery/posture.csv','最终件持姿实测表')+

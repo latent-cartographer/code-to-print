@@ -25,6 +25,32 @@ def scene(kind, center, tip=(20., 0., 0.)):
 
 
 class MotionChecks(unittest.TestCase):
+    def test_linear_anchors_and_non_linear_planner_rejected(self):
+        models, rig = scene('swivel', [-100, 0, 0])
+        s = Screen(models, rig)
+        target = {'tool':{'Z': 3.7}}
+        anchors = required_path(rig, target, 1.)
+        with patch('motion46.matrices', wraps=matrices) as replay:
+            path = trajectory(s, target, .4)
+            actual = replay.call_args.args[1]['tool']
+            np.testing.assert_array_equal(actual[::path['subdivisions']], anchors['tool'])
+        anchors['tool'][1,2] = -2.
+        with patch('motion46.required_path', return_value=anchors):
+            with self.assertRaisesRegex(ValueError, 'nonlinear joint path'):
+                trajectory(s, target, .4)
+
+    def test_free_pin_follows_moving_parent_and_contributes_to_bound(self):
+        models, rig = scene('swivel', [-100, 0, 0])
+        models.update(tip=tm.creation.box([1.]*3).apply_translation([22.,0,0]),
+                      pin=tm.creation.box([1.]*3).apply_translation([80.,0,0]))
+        rig['parts'].update(tip={},pin={})
+        rig['cuts'].append(dict(parent='tool',child='tip',joints=[dict(type='dowel',pin='pin')]))
+        target = {'tool':{'Z':10.}}
+        transforms = matrices(rig, required_path(rig, target, 1.), euler=True)
+        np.testing.assert_array_equal(transforms['pin'], transforms['tool'])
+        self.assertFalse(np.array_equal(transforms['pin'], transforms['body']))
+        self.assertGreaterEqual(_travel_bound(Screen(models, rig), target), np.radians(10)*80)
+
     def test_half_step_hit_between_two_clear_samples(self):
         tip = [20.,0.,0.]
         fixed = Rotation.from_euler('Z',.5,degrees=True).apply(tip)
